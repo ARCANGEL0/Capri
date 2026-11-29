@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression checks for Capri runtime input-state decisions."""
 import importlib.util
+import json
 from pathlib import Path
 
 
@@ -65,5 +66,48 @@ for invalid in ("", "x" * 65, "2\nallow all"):
         pass
     else:
         raise AssertionError(f"invalid choice accepted: {invalid!r}")
+
+# OpenCode's CLI reports `updated`, not `updatedAt`. Missing that field sent
+# every session to the bottom of the saved list.
+original_command_path = runtime.command_path
+original_popen = runtime.subprocess.Popen
+try:
+    runtime.command_path = lambda agent: "/usr/bin/opencode"
+
+    class FakeOpencodeProcess:
+        returncode = 0
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def communicate(self, timeout=None):
+            return json.dumps([{
+                "id": "ses_recent",
+                "title": "Recent OpenCode session",
+                "updated": 1795974512594,
+                "created": 1795772513566,
+                "directory": "/home/arcxlo",
+            }]), ""
+
+    runtime.subprocess.Popen = FakeOpencodeProcess
+    cli_sessions = runtime.cli_sessions("opencode")
+    assert cli_sessions[0]["id"] == "ses_recent"
+    assert cli_sessions[0]["updatedAt"] == 1795974512594, "OpenCode's updated field must set last-used order"
+    assert cli_sessions[0]["cwd"] == "/home/arcxlo"
+finally:
+    runtime.command_path = original_command_path
+    runtime.subprocess.Popen = original_popen
+
+# CLI sessions are not all in the local SQLite file, so both sources count.
+original_cli_sessions = runtime.cli_sessions
+original_opencode_sessions = runtime.opencode_sessions
+try:
+    runtime.cli_sessions = lambda agent: [{"id": "from-cli", "agent": "opencode", "updatedAt": 2}]
+    runtime.opencode_sessions = lambda: [{"id": "from-db", "agent": "opencode", "updatedAt": 1}]
+    merged = runtime.saved_opencode_sessions()
+    assert [item["id"] for item in merged] == ["from-cli", "from-db"]
+finally:
+    runtime.cli_sessions = original_cli_sessions
+    runtime.opencode_sessions = original_opencode_sessions
 
 print("runtime input-state regressions passed")

@@ -1007,7 +1007,12 @@ def cli_sessions(agent):
             if not sid:
                 continue
             title = item.get("title") or item.get("name") or sid[:10]
-            updated = item.get("updatedAt") or item.get("modified") or item.get("created") or item.get("time", {}).get("updated") or 0
+            time_info = item.get("time") if isinstance(item.get("time"), dict) else {}
+            updated = (
+                item.get("updatedAt") or item.get("updated") or item.get("updated_at")
+                or item.get("time_updated") or item.get("modified") or item.get("created")
+                or time_info.get("updated") or time_info.get("created") or 0
+            )
             if isinstance(updated, str):
                 try:
                     parsed = datetime.datetime.fromisoformat(updated.replace("Z", "+00:00"))
@@ -1023,11 +1028,17 @@ def cli_sessions(agent):
     return []
 
 
+def saved_opencode_sessions():
+    # Current opencode CLI sessions are not all present in the local SQLite
+    # file. Merge both sources instead of letting either hide the other.
+    return cli_sessions("opencode") + opencode_sessions()
+
+
 def saved_sessions():
     jobs = {
         "claude": claude_sessions,
         "codex": codex_sessions,
-        "opencode": lambda: cli_sessions("opencode") or opencode_sessions(),
+        "opencode": saved_opencode_sessions,
         "ghost": lambda: cli_sessions("ghost"),
         "codewhale": lambda: cli_sessions("codewhale") or codewhale_sessions(),
         "dsh": lambda: cli_sessions("dsh") or dsh_sessions(),
