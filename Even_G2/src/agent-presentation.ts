@@ -84,15 +84,34 @@ export function presentAgentScreen(raw: string): AgentPresentation {
 }
 
 export function detectInteractivePrompt(raw: string): InteractivePrompt | undefined {
-  const lines = raw.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).filter(Boolean)
+  // Codex sometimes redraws its option rows without newlines, so split a digit
+  // that follows non-space text before matching numbered choices.
+  const expanded = raw.replace(/(\S)(\d+[.)]\s+)/g, '$1\n$2')
+  const lines = expanded
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim().replace(/^[›❯>]\s*/, ''))
+    .filter(Boolean)
+  const tail = lines.slice(-18).join(' ')
+  // Codex's new-hook review screen is a real selector. Its labels are drawn
+  // as one run of text, so parse the known rows instead of guessing from the
+  // collapsed line.
+  if (/hooks need review/i.test(tail) && /(?:enter\s+confirm|esc\s+skip)/i.test(tail)) {
+    return {
+      prompt: 'Hooks need review',
+      options: [
+        { id: '1', label: 'Review hooks' },
+        { id: '2', label: 'Trust all and continue' },
+        { id: '3', label: 'Continue without trusting' },
+      ],
+    }
+  }
   const options: Array<{ id: string; label: string }> = []
   for (const line of lines) {
     const match = line.match(/^(\d+)[.)]\s+(.+)$/)
     if (match) options.push({ id: match[1], label: match[2].trim() })
   }
   if (options.length < 2) return undefined
-  const tail = lines.slice(-18).join(' ')
-  if (!/(?:enter\s+continue|esc\s+quit|choose|select|current directory|session directory|proceed)/i.test(tail)) return undefined
+  if (!/(?:enter\s+continue|enter\s+confirm|esc\s+quit|esc\s+skip|choose|select|current directory|session directory|proceed)/i.test(tail)) return undefined
   const first = lines.findIndex((line) => /^\d+[.)]\s+/.test(line))
   const prompt = first > 0 ? lines.slice(Math.max(0, first - 2), first).filter((line) => !isInterfaceChrome(line)).join(' ') : 'INPUT REQUIRED'
   return { prompt: prompt || 'INPUT REQUIRED', options: options.slice(-6) }

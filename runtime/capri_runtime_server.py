@@ -324,12 +324,36 @@ def codex_update_prompt_output(text):
     )
 
 
+BLOCKED_INPUT_STATES = {"Session closed", "Approval needed", "Choose an option first"}
+
+
+def codex_hook_review_prompt(text):
+    normalized = re.sub(r"\s+", " ", terminal_text(text)).strip().lower()
+    return (
+        "hooks need review" in normalized
+        and "review hooks" in normalized
+        and ("enter confirm" in normalized or "esc skip" in normalized)
+    )
+
+
+def numbered_option_prompt(text):
+    normalized = re.sub(r"\s+", " ", terminal_text(text)).strip().lower()
+    options = re.findall(r"(?:^|\s)\d+[.)]\s+\S", normalized)
+    if len(options) < 2:
+        return False
+    return bool(re.search(
+        r"enter confirm|esc skip|enter continue|esc quit|choose|select|current directory|session directory|proceed",
+        normalized,
+    ))
+
+
 def agent_input_ready(session):
     """Describe the harness state for logging. Never use this to block a send.
 
     Claude Code queues keystrokes typed during a turn and submits them as a new
     user turn when that turn ends, so a busy spinner is not a reason to drop the
-    message. Only real approval prompts are handled before sending.
+    message. Real approvals and numbered option screens must be answered first;
+    treating them as a queue writes chat text into a selector and loses it.
     """
     if session.done or session.process.poll() is not None:
         return False, "Session closed"
@@ -341,12 +365,12 @@ def agent_input_ready(session):
     if not tail:
         return False, "Session still starting"
     recent = tail[-600:]
+    if codex_hook_review_prompt(recent) or numbered_option_prompt(recent):
+        return False, "Choose an option first"
     # Claude's spinner frames mean a turn is in flight; anything typed now is
     # stored in its queue instead of being submitted as a user message.
     if re.search(r"[✶✻✽✢]", recent):
         return False, "Agent is working"
-    if re.search(r"(?i)\d+[.)]\s+\S.{0,90}(enter continue|esc quit|choose|select)", recent):
-        return False, "Choose an option first"
     if "❯" not in recent and not re.search(r"(?:^|\s)>\s*$", recent):
         return False, "Input prompt not visible"
     if time.time() - session.last_output_at < 0.7:
@@ -1443,15 +1467,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 # A busy harness is not an error. Claude Code queues typed
                 # input and turns it into a user message when the current turn
-                # ends, so always deliver the keystrokes and report that the
-                # message may be queued.
+                # ends. Real option/approval screens are different: the text
+                # would be typed into a selector, so return an actionable error.
                 if session.kind == "agent" and session.approval:
                     self.send_json(409, {"error": "Approval needed. Choose an option first."})
                     return
                 payload = text.rstrip("\r\n")
                 before = session.recent_output()
                 ready, state = agent_input_ready(session) if session.kind == "agent" else (True, "")
-                queued = not ready and state not in ("Session closed", "Approval needed")
+                if not ready and state in BLOCKED_INPUT_STATES:
+                    print(f"Capri input blocked: {state}", flush=True)
+                    message = {
+                        "Session closed": "Session is closed. Resume it first.",
+                        "Approval needed": "Approval needed. Choose an option first.",
+                        "Choose an option first": "Choose an option first.",
+                    }[state]
+                    self.send_json(*api_error(message, 409))
+                    return
+                queued = not ready
                 if queued:
                     print(f"Capri input state: {state}; sending anyway (Claude will queue it)", flush=True)
                 print(f"Capri input -> {session.agent}/{session.saved_id or session.id}: {payload.strip()[:160]!r}", flush=True)
@@ -1465,7 +1498,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.25)
                 after = session.recent_output()
                 print(f"Capri prompt after input: {after!r}", flush=True)
-                self.send_json(200, {"accepted": True, "queued": queued, "state": state if queued else ""})
+                self.send_json(200, {"accepted": True, "queued": queued, "state": state})
             elif re.fullmatch(r"/api/v1/sessions/[a-f0-9]{16}/model", parsed.path):
                 session_id = parsed.path.split("/")[4]
                 session = self.get_session(session_id)

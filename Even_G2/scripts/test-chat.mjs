@@ -32,7 +32,7 @@ try {
     logLevel: 'silent',
   })
   const { AgentOutput } = await import(pathToFileURL(join(dir, 'agent-output.js')).href)
-  const { presentAgentScreen } = await import(pathToFileURL(join(dir, 'agent-presentation.js')).href)
+  const { presentAgentScreen, detectInteractivePrompt } = await import(pathToFileURL(join(dir, 'agent-presentation.js')).href)
   const { maxScrollOffset, pageFromEnd, transcriptLines: turnLines, turnTranscript, wrapLine, CHAT_WIDTH_PX, MAX_BODY_LINES } = await import(pathToFileURL(join(dir, 'chat-view.js')).href)
   const { maxReviewOffset, reviewBody } = await import(pathToFileURL(join(dir, 'review-text.js')).href)
   const { sortSessionsByLastUsed, updatedAtMs } = await import(pathToFileURL(join(dir, 'session-order.js')).href)
@@ -86,6 +86,17 @@ try {
   // Spaces in ordinary prose are preserved verbatim; no camelCase mangling.
   const reply = presentAgentScreen('● Use getUserInfo before calling requestJson.\n').response
   assert.equal(reply, 'Use getUserInfo before calling requestJson.')
+
+  // Codex's new-hook review screen is a selector, not a chat prompt. It must
+  // be surfaced as three choices so sends are not typed into the selector.
+  const hookPrompt = detectInteractivePrompt([
+    'Hooks need review',
+    '11 hooks are new or changed. Hooks can run outside the sandbox after you trust them.',
+    '› 1. Review hooks 2. Trust all and continue3.Continuewithouttrusting(hookswon\'trun)enter confirm · esc skip',
+  ].join('\n'))
+  assert.ok(hookPrompt)
+  assert.deepEqual(hookPrompt.options.map((option) => option.id), ['1', '2', '3'])
+  assert.match(hookPrompt.options[2].label, /without trusting/i)
 
   // Chat paging must scroll the whole transcript, not just the last reply.
   const transcriptLines = Array.from({ length: 40 }, (_, index) => `line ${index}`)

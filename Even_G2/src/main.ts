@@ -361,7 +361,7 @@ let historyRefreshTimer: number | undefined
 let historyRefreshInFlight = false
 let pendingConfirmationText = ''
 let pendingSentAt = 0
-let pendingState: 'ACCEPTED' | 'QUEUED' | 'WAIT' = 'ACCEPTED'
+let pendingState: 'ACCEPTED' | 'QUEUED' | 'WAIT' | 'UNCONFIRMED' = 'ACCEPTED'
 let confirmationTimer: number | undefined
 let confirmationAttempts = 0
 let modelMode: 'new' | 'change' | 'view' = 'view'
@@ -470,7 +470,7 @@ function startStatusScroll(): void {
     if (renderInFlight || interactionActive(Date.now(), lastInteractionAt)) return
     // Keep a visible "thinking" clock while the harness has accepted the
     // message but has not yet written a reply to the saved transcript.
-    if (pendingSentAt && /^(?:ACCEPTED|QUEUED|WAIT)\b/.test(status)) {
+    if (pendingSentAt && /^(?:ACCEPTED|QUEUED|WAIT|UNCONFIRMED)\b/.test(status)) {
       const seconds = Math.max(0, Math.floor((Date.now() - pendingSentAt) / 1000))
       status = `${pendingState} ${seconds}s  ·  ${(activeSession?.title ?? '').slice(0, 16)}`
     }
@@ -1615,7 +1615,7 @@ function updateStatusFromHistory(lines: string[]): void {
   const replied = historyReplyAfterUser(lines, pendingConfirmationText)
   const label = activeSession.title.slice(0, 24)
   if (replied) {
-    if (/^(?:ACCEPTED|QUEUED|WAIT|SENT|REPLY)\b/.test(status)) status = `REPLY  ·  ${label}`
+    if (/^(?:ACCEPTED|QUEUED|WAIT|UNCONFIRMED|SENT|REPLY)\b/.test(status)) status = `REPLY  ·  ${label}`
     pendingConfirmationText = ''
     pendingSentAt = 0
     stopConfirmationTimer()
@@ -1625,7 +1625,7 @@ function updateStatusFromHistory(lines: string[]): void {
   // pending text so the next refresh can detect the reply, and tick a clock so
   // the lens never looks frozen during a slow model turn.
   pendingState = 'WAIT'
-  if (/^(?:ACCEPTED|QUEUED|WAIT|SENT|REPLY)\b/.test(status)) {
+  if (/^(?:ACCEPTED|QUEUED|WAIT|UNCONFIRMED|SENT|REPLY)\b/.test(status)) {
     const seconds = Math.max(0, Math.floor((Date.now() - pendingSentAt) / 1000))
     status = `WAIT ${seconds}s  ·  ${label}`
   }
@@ -1663,7 +1663,16 @@ function scheduleHistoryConfirmation(): void {
   const tick = (): void => {
     confirmationAttempts += 1
     void refreshSessionHistory().then(() => {
-      if (!pendingConfirmationText || confirmationAttempts >= CONFIRM_ATTEMPTS) return
+      if (!pendingConfirmationText) return
+      // A saved transcript is the only delivery proof. If it never appears,
+      // stop advertising QUEUED forever: the harness may be parked on a
+      // selector that swallowed the text.
+      if (confirmationAttempts >= CONFIRM_ATTEMPTS) {
+        pendingState = 'UNCONFIRMED'
+        status = 'UNCONFIRMED  ·  CHECK HARNESS'
+        void redraw()
+        return
+      }
       confirmationTimer = window.setTimeout(tick, 1100)
     })
   }
@@ -1962,8 +1971,22 @@ async function sendInput(text: string, terminal: boolean): Promise<void> {
   }
   // The runtime sends the body and Enter as separate PTY writes. Appending our
   // own newline here makes the harness treat the whole thing as a paste.
-  const response = await postSessionInput(device, session.id, message) as { accepted?: boolean; queued?: boolean } | undefined
+  let response: { accepted?: boolean; queued?: boolean; state?: string } | undefined
+  try {
+    response = await postSessionInput(device, session.id, message) as typeof response
+  } catch (error) {
+    if (!terminal) {
+      status = error instanceof Error ? error.message.toUpperCase() : 'INPUT BLOCKED  ·  CHOOSE FIRST'
+      await redraw()
+    }
+    throw error
+  }
   if (!response?.accepted) throw new Error('Input was not accepted')
+  if (!terminal && response.state === 'Choose an option first') {
+    status = 'INPUT NEEDED  ·  CHOOSE FIRST'
+    await redraw()
+    return
+  }
   const queued = Boolean(response.queued)
   if (terminal) {
     terminalText += `\n$ ${message}\n`
