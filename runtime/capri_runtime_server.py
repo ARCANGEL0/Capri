@@ -75,7 +75,8 @@ FALLBACK_MODELS = {
     "codex": ["gpt-5-codex", "gpt-5.1-codex", "o3"],
 }
 SESSION_LIST_COMMANDS = {
-    "ghost": (("session", "list", "--format", "json"), ("session", "list", "--json")),
+    "opencode": (("session", "list", "--format", "json"),),
+    "ghost": (("session", "list", "--json"),),
     "codewhale": (("sessions", "--json"), ("session", "list", "--json"), ("history", "--json")),
     "dsh": (("sessions", "--json"), ("session", "list", "--json"), ("--profile", "tui", "sessions", "--json")),
     "kimi": (("sessions", "--json"), ("session", "list", "--json")),
@@ -1026,7 +1027,7 @@ def saved_sessions():
     jobs = {
         "claude": claude_sessions,
         "codex": codex_sessions,
-        "opencode": opencode_sessions,
+        "opencode": lambda: cli_sessions("opencode") or opencode_sessions(),
         "ghost": lambda: cli_sessions("ghost"),
         "codewhale": lambda: cli_sessions("codewhale") or codewhale_sessions(),
         "dsh": lambda: cli_sessions("dsh") or dsh_sessions(),

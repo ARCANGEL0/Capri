@@ -1807,6 +1807,7 @@ function agentReplyCount(): number {
 }
 
 function agentChatTranscript(): string {
+  const toolLine = /^(?:RUNNING|TOOL DONE):/.test(status) ? `TOOL> ${status}` : ''
   if (!loadedHistoryLines.length) {
     // No saved history yet (a brand-new session): keep the local ordering.
     const users = chatHistory
@@ -1817,7 +1818,7 @@ function agentChatTranscript(): string {
     if (current && current !== agentScreenHistory.at(-1)) {
       replies.push(current.split('\n').map(readableReplyLine).join('\n'))
     }
-    return turnTranscript(users, replies).join('\n')
+    return [toolLine, ...turnTranscript(users, replies)].filter(Boolean).join('\n\n')
   }
   // The persisted session is authoritative. Local PTY lines are only a
   // streaming overlay until the harness writes them to the transcript.
@@ -1829,7 +1830,7 @@ function agentChatTranscript(): string {
   if (current && current !== agentScreenHistory.at(-1)) {
     replies.push(current.split('\n').map(readableReplyLine).join('\n'))
   }
-  return mergeTranscript(loadedHistoryLines, users, replies).join('\n')
+  return [toolLine, ...mergeTranscript(loadedHistoryLines, users, replies)].filter(Boolean).join('\n\n')
 }
 
 function agentChatLineCount(): number {
