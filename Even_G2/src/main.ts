@@ -53,6 +53,14 @@ const PHONE_STORAGE_KEYS = [
 const LIST_PAGE_SIZE = 5
 const MAX_HISTORY = 500
 const MAX_HISTORY_TURNS = 120
+// Claude's previous default (kimi-k3.1-pro / high effort) took minutes to
+// answer a one-word prompt. Capri's default should feel like chat, so new
+// Claude sessions start on the sub-second NIM model and users can still pick
+// a slower model from the MODELS menu.
+const FAST_AGENT_MODELS: Record<string, string> = {
+  claude: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+  nclaude: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+}
 
 const SPLASH_FRAME_MS = 90
 const SPLASH_FRAMES = 5
@@ -293,6 +301,7 @@ function applySessionHistory(lines: string[], initial: boolean): void {
   agentOutput = new AgentOutput()
   agentTerminal.reset()
   pendingConfirmationText = ''
+  pendingSentAt = 0
   chatOffset = 0
   chatAutoFollowing = true
 }
@@ -351,6 +360,8 @@ let screenHistoryTimer: number | undefined
 let historyRefreshTimer: number | undefined
 let historyRefreshInFlight = false
 let pendingConfirmationText = ''
+let pendingSentAt = 0
+let pendingState: 'ACCEPTED' | 'QUEUED' | 'WAIT' = 'ACCEPTED'
 let confirmationTimer: number | undefined
 let confirmationAttempts = 0
 let modelMode: 'new' | 'change' | 'view' = 'view'
@@ -457,6 +468,12 @@ function startStatusScroll(): void {
   statusTimer = window.setInterval(() => {
     if (screen !== 'chat' && screen !== 'terminal') return
     if (renderInFlight || interactionActive(Date.now(), lastInteractionAt)) return
+    // Keep a visible "thinking" clock while the harness has accepted the
+    // message but has not yet written a reply to the saved transcript.
+    if (pendingSentAt && /^(?:ACCEPTED|QUEUED|WAIT)\b/.test(status)) {
+      const seconds = Math.max(0, Math.floor((Date.now() - pendingSentAt) / 1000))
+      status = `${pendingState} ${seconds}s  ·  ${(activeSession?.title ?? '').slice(0, 16)}`
+    }
     statusFrame = (statusFrame + 1) % 65536
     renderLive(true)
   }, 260)
@@ -930,7 +947,7 @@ async function phoneStartSession(deviceName: string, agent: string, model: strin
   activeDevice = device
   agents = phoneAgentsByDevice[device.name] ?? []
   sessions = phoneSessionsByDevice[device.name] ?? []
-  const preferred = model || settings.defaultModels[`${device.name}:${agent}`] || ''
+  const preferred = model || settings.defaultModels[`${device.name}:${agent}`] || FAST_AGENT_MODELS[agent] || ''
   await startSession(agent, preferred)
 }
 
@@ -1285,7 +1302,7 @@ async function startSession(agent: string, model: string, resumeID = '', runtime
     activeSavedSessionId = ''
     activeSessionDevice = undefined
   }
-  if (!model) model = settings.defaultModels[`${activeDevice.name}:${agent}`] ?? ''
+  if (!model) model = settings.defaultModels[`${activeDevice.name}:${agent}`] || FAST_AGENT_MODELS[agent] || ''
   streamAbort?.abort()
   status = resumeID ? 'Opening saved session...' : 'Jacking in...'
   setSessionLoading(true)
@@ -1538,7 +1555,7 @@ function appendChatText(text: string): void {
   if (chatHistory.length > maxChatHistory()) chatHistory.splice(0, chatHistory.length - maxChatHistory())
 }
 
-const HISTORY_REFRESH_MS = 2500
+const HISTORY_REFRESH_MS = 1200
 const CONFIRM_ATTEMPTS = 12
 
 function startAgentScreenHistory(): void {
@@ -1597,8 +1614,21 @@ function updateStatusFromHistory(lines: string[]): void {
   if (!historyHasTurn(lines, 'YOU>', pendingConfirmationText)) return
   const replied = historyReplyAfterUser(lines, pendingConfirmationText)
   const label = activeSession.title.slice(0, 24)
-  if (/^(?:ACCEPTED|QUEUED|SENT|REPLY)\b/.test(status)) status = `${replied ? 'REPLY' : 'SENT'}  ·  ${label}`
-  pendingConfirmationText = ''
+  if (replied) {
+    if (/^(?:ACCEPTED|QUEUED|WAIT|SENT|REPLY)\b/.test(status)) status = `REPLY  ·  ${label}`
+    pendingConfirmationText = ''
+    pendingSentAt = 0
+    stopConfirmationTimer()
+    return
+  }
+  // The user turn is saved but the assistant has not answered yet. Keep the
+  // pending text so the next refresh can detect the reply, and tick a clock so
+  // the lens never looks frozen during a slow model turn.
+  pendingState = 'WAIT'
+  if (/^(?:ACCEPTED|QUEUED|WAIT|SENT|REPLY)\b/.test(status)) {
+    const seconds = Math.max(0, Math.floor((Date.now() - pendingSentAt) / 1000))
+    status = `WAIT ${seconds}s  ·  ${label}`
+  }
   stopConfirmationTimer()
 }
 
@@ -1956,7 +1986,9 @@ async function sendInput(text: string, terminal: boolean): Promise<void> {
     // HTTP 200 only proves the PTY accepted the write. Do not claim it reached
     // the saved session until the transcript contains the message.
     pendingConfirmationText = message
-    status = `${queued ? 'QUEUED' : 'ACCEPTED'}  ·  ${session.title.slice(0, 20)}`
+    pendingSentAt = Date.now()
+    pendingState = queued ? 'QUEUED' : 'ACCEPTED'
+    status = `${pendingState}  ·  ${session.title.slice(0, 20)}`
     scheduleHistoryConfirmation()
   }
   await redraw()
