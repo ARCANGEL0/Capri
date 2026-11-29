@@ -38,7 +38,7 @@ try {
   const { sortSessionsByLastUsed, updatedAtMs } = await import(pathToFileURL(join(dir, 'session-order.js')).href)
   const { draftTextForSubmit } = await import(pathToFileURL(join(dir, 'phone-draft.js')).href)
   const { interactionActive, moveSelection, shouldDeliverSwipe, swipePageDelta } = await import(pathToFileURL(join(dir, 'gesture.js')).href)
-  const { liveTexts } = await import(pathToFileURL(join(dir, 'hud-text.js')).href)
+  const { approvalTexts, liveTexts } = await import(pathToFileURL(join(dir, 'hud-text.js')).href)
   const { resolveTapIndex } = await import(pathToFileURL(join(dir, 'input-router.js')).href)
   const { eventTypeOf, isEventType, menuIDFromEvent } = await import(pathToFileURL(join(dir, 'event-intent.js')).href)
   const { runtimeChoices } = await import(pathToFileURL(join(dir, 'runtime-choice.js')).href)
@@ -227,6 +227,36 @@ try {
   }, true)
   assert.equal(ackText.hint, '› LIVE  ·  TAP TO TALK')
   assert.equal(ackText.body, 'AGENT> ready')
+
+  // Input-needed screens use the same text-only layout, so the highlighted
+  // option moves with swipes and stays visible even in a long selector.
+  const inputOptions = [
+    { id: '1', label: 'Review hooks' },
+    { id: '2', label: 'Trust all and continue' },
+    { id: '3', label: 'Continue without trusting' },
+  ]
+  const firstOption = approvalTexts({
+    title: 'INPUT NEEDED',
+    prompt: 'Hooks need review',
+    options: inputOptions,
+    selected: 0,
+    status: 'INPUT NEEDED  ·  SELECT AN OPTION',
+  }, true)
+  assert.equal(firstOption.hint, '› SWIPE SCROLL  ·  TAP SELECT  ·  2× RETURN')
+  assert.match(firstOption.body, /▶ Review hooks/)
+  assert.match(firstOption.body, /· Trust all and continue/)
+  const secondOption = approvalTexts({
+    title: 'INPUT NEEDED',
+    prompt: 'Hooks need review',
+    options: inputOptions,
+    selected: 1,
+  })
+  assert.match(secondOption.body, /▶ Trust all and continue/)
+  assert.doesNotMatch(secondOption.body, /▶ Review hooks/)
+  const longOptions = Array.from({ length: 7 }, (_, index) => ({ id: String(index), label: `Option ${index}` }))
+  const longOption = approvalTexts({ title: 'INPUT NEEDED', prompt: 'Choose', options: longOptions, selected: 6 })
+  assert.match(longOption.body, /▶ Option 6/)
+  assert.ok(longOption.body.split('\n').length <= 6)
 
   // The transcript Send button and the typed composer take different sources.
   assert.equal(draftTextForSubmit('TRANSCRIPT READY  ·  SEND OR CANCEL', 'ship it', ''), 'ship it')

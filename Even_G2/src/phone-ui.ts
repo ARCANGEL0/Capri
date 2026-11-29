@@ -55,6 +55,11 @@ export type PhoneApproval = {
   options: Array<{ id: string; label: string }>
 }
 
+export type PhoneInputPrompt = {
+  prompt: string
+  options: Array<{ id: string; label: string }>
+}
+
 export type CapriSettings = {
   defaultAgent: string
   defaultDevice: string
@@ -84,6 +89,7 @@ export type PhoneSnapshot = {
   agentScreenHeader: string
   draftText: string
   pendingApproval?: PhoneApproval
+  pendingInput?: PhoneInputPrompt
   status: string
   recording: boolean
   audioBusy: boolean
@@ -106,6 +112,7 @@ export type PhoneActions = {
   disconnect: () => void
   changeModel: (device: string, model: string) => void
   approval: (choice: string) => void
+  interactiveChoice: (choice: string) => void
   talk: () => void
   saveSettings: (settings: CapriSettings) => void
   saveStt: (settings: SttSettings) => void
@@ -320,6 +327,12 @@ export class PhoneUI {
         this.sshUsername = this.snapshot?.settings.sshTargets[device] ?? ''
         this.tab = 'settings'
         this.render()
+        break
+      case 'approval':
+        this.actions.approval(value)
+        break
+      case 'input-choice':
+        this.actions.interactiveChoice(value)
         break
       case 'talk':
         this.actions.talk()
@@ -897,6 +910,9 @@ export class PhoneUI {
     const approval = state.pendingApproval
       ? `<section class="approval-card"><h3>${escapeHtml(agentName(state.pendingApproval.agent))} is waiting for approval</h3><pre>${escapeHtml(state.pendingApproval.prompt)}</pre><div class="approval-actions">${state.pendingApproval.options.map((option, index) => `<button class="button${option.id === 'deny' ? ' button-danger' : index === 0 ? ' button-primary' : ''}" type="button" data-action="approval" data-value="${attr(option.id)}">${escapeHtml(option.label)}</button>`).join('')}</div></section>`
       : ''
+    const inputNeeded = state.pendingInput
+      ? `<section class="approval-card"><h3>Input needed on the glasses</h3><pre>${escapeHtml(state.pendingInput.prompt)}</pre><div class="approval-actions">${state.pendingInput.options.map((option, index) => `<button class="button${index === 0 ? ' button-primary' : ''}" type="button" data-action="input-choice" data-value="${attr(option.id)}">${escapeHtml(option.label)}</button>`).join('')}</div></section>`
+      : ''
     const models = state.modelsByDevice[state.activeSessionDeviceName ?? '']?.[active.agent] ?? []
     const modelControl = models.length ? `<label class="field-label compact-field">Model<select data-action="change-model" data-device="${attr(state.activeSessionDeviceName ?? '')}">${this.modelOptions(models, state.activeModel)}</select></label>` : ''
     const draft = state.draftText.trim()
@@ -907,6 +923,7 @@ export class PhoneUI {
     return `<section class="active-session-card"><div class="session-topline"><span class="agent-tag">${escapeHtml(agentName(active.agent))}</span><span class="live-pill">LIVE</span><span class="session-status">${escapeHtml(state.status)}</span></div><div class="session-reply" aria-live="polite"><pre class="chat-feed">${escapeHtml(reply)}</pre></div>${modelControl}</section>
       ${draftCard}
       ${approval}
+      ${inputNeeded}
       ${output}
       <form class="composer" data-form="composer"><textarea data-action="composer" data-editor="1" rows="3" placeholder="Message the agent…" aria-label="Message the agent">${escapeHtml(this.currentDraft)}</textarea><div class="composer-actions"><button class="button" type="button" data-action="talk" ${state.audioBusy && !state.recording ? 'disabled' : ''}>${escapeHtml(micLabel)}</button><button class="button button-primary send-button" type="submit">Send</button></div></form>
       <button class="button button-danger button-wide" type="button" data-action="disconnect">Jack out</button>`

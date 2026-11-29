@@ -20,7 +20,7 @@ import {
   drawSplash,
   type TextSlot,
 } from './pages'
-import { liveTexts } from '../../hud-text'
+import { approvalTexts, liveTexts } from '../../hud-text'
 
 export interface BoxView {
   kind: 'box'
@@ -44,7 +44,7 @@ export type HudView = (
 
 function layoutFor(view: HudView): Layout {
   if (view.kind === 'box') return FRAME_LAYOUT
-  if (view.kind === 'live') return LIVE_LAYOUT
+  if (view.kind === 'live' || view.kind === 'approval') return LIVE_LAYOUT
   if (view.kind === 'list') return LIST_LAYOUT
   if (view.kind === 'splash') return SPLASH_LAYOUT
   return FULL_LAYOUT
@@ -70,6 +70,13 @@ const SLOTS: TextSlot[] = ['count', 'body', 'hint']
 
 function textsFor(view: HudView): Record<TextSlot, string> {
   if (view.kind === 'live') return liveTexts(view.data, view.ack)
+  if (view.kind === 'approval') return approvalTexts({
+    title: view.data.title,
+    prompt: view.data.prompt,
+    options: view.data.options,
+    selected: view.data.selected,
+    status: view.data.footer.left,
+  }, view.ack)
   if (view.kind === 'box') return { count: view.count || ' ', body: view.body || ' ', hint: view.hint || ' ' }
   if (view.kind === 'list') return { count: ' ', body: `${view.ack ? '› ' : ''}${listBodyText(view.data)}`, hint: ' ' }
   if (view.kind === 'splash') return { count: ' ', body: view.text || ' ', hint: ' ' }

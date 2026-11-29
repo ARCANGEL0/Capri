@@ -54,4 +54,16 @@ working = "✻ Thinking…\n❯ "
 assert runtime.agent_input_ready(FakeSession(working)) == (False, "Agent is working")
 assert "Agent is working" not in runtime.BLOCKED_INPUT_STATES, "busy sends must still be queued"
 
+# Selector answers take a separate path so they are not blocked by the guard
+# that keeps ordinary chat text out of an open option picker.
+assert runtime.choice_payload(" 2 ") == "2"
+assert runtime.choice_payload("trust-all") == "trust-all"
+for invalid in ("", "x" * 65, "2\nallow all"):
+    try:
+        runtime.choice_payload(invalid)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"invalid choice accepted: {invalid!r}")
+
 print("runtime input-state regressions passed")

@@ -14,6 +14,64 @@ export interface LiveTextData {
 
 export type LiveTextSlots = { count: string; body: string; hint: string }
 
+export interface ApprovalTextData {
+  title: string
+  prompt: string
+  options: Array<{ label: string }>
+  selected: number
+  status?: string
+}
+
+const fit = (value: string, max: number): string => (
+  value.length <= max ? value : `${value.slice(0, Math.max(1, max - 1)).trimEnd()}…`
+)
+
+function wrapPrompt(text: string, width: number, maxLines: number): string[] {
+  const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean)
+  const lines: string[] = []
+  let current = ''
+  let consumed = 0
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word
+    if (candidate.length <= width) {
+      current = candidate
+      consumed += 1
+      continue
+    }
+    if (current) lines.push(current)
+    current = word
+    consumed += 1
+    if (lines.length === maxLines - 1) break
+  }
+  if (lines.length < maxLines && current) lines.push(current)
+  if (consumed < words.length && lines.length) {
+    lines[lines.length - 1] = fit(`${lines.at(-1)} …`, width)
+  }
+  return lines.slice(0, maxLines).map((line) => fit(line || '—', width))
+}
+
+/** Approval/input screens use the same text-only layout as chat, so a swipe
+ * rewrites one container instead of uploading four image tiles over BLE. */
+export function approvalTexts(data: ApprovalTextData, ack = false): LiveTextSlots {
+  const prompt = wrapPrompt(data.prompt || 'INPUT REQUIRED', 52, 2)
+  const optionWidth = 48
+  const visible = Math.max(1, Math.min(4, 6 - prompt.length))
+  const start = Math.max(0, Math.min(data.selected - visible + 1, data.options.length - visible))
+  const options = data.options.slice(start, start + visible)
+  const lines = [...prompt, '']
+  options.forEach((option, index) => {
+    const selected = start + index === data.selected
+    lines.push(`${selected ? '▶' : '·'} ${fit(option.label || '—', optionWidth)}`)
+  })
+  const status = fit((data.status || '').replace(/\s+/g, ' ').trim(), 34)
+  const label = status.startsWith(data.title) ? status : `${data.title}  ·  ${status}`
+  return {
+    count: label,
+    body: lines.join('\n'),
+    hint: `${ack ? '› ' : ''}SWIPE SCROLL  ·  TAP SELECT  ·  2× RETURN`,
+  }
+}
+
 export function liveTexts(data: LiveTextData, ack = false): LiveTextSlots {
   const status = (data.status || '').replace(/\s+/g, ' ').trim()
   const loop = status.length > 34 ? `${status}   ·   ` : status

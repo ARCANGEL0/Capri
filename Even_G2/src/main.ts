@@ -408,6 +408,7 @@ function mountPhoneUI(): void {
     disconnect: () => void phoneDisconnect(),
     changeModel: (deviceName, model) => void phoneChangeModel(deviceName, model),
     approval: (choice) => void phoneApprove(choice),
+    interactiveChoice: (choice) => void phoneInputChoice(choice),
     talk: toggleRecording,
     saveSettings: (next) => savePhoneSettings(next),
     saveStt: (next) => savePhoneStt(next),
@@ -513,6 +514,7 @@ function updatePhoneUI(immediate = false): void {
     agentScreenHeader: activeSession && activeSession.agent !== 'terminal' ? 'LIVE' : '',
     draftText: promptText,
     pendingApproval,
+    pendingInput,
     status,
     recording: audioActive,
     audioBusy,
@@ -716,6 +718,17 @@ function handleEvent(event: EvenHubEvent): void {
   if (isEventType(event, 7)) { cleanup(); return }
   if (sysType === 9 || sysType === 10) return // long press begins/releases
   if (isEventType(event, 3)) { noteInteraction(); goBack(); return }
+  // Approval/input and review are text-only screens with no native list. Some
+  // hosts still attach an empty listEvent, whose stale index would activate the
+  // wrong row; always use the app's own highlighted row for their taps.
+  if (screen === 'approval' || screen === 'review') {
+    if (isEventType(event, 0)) {
+      noteInteraction()
+      const row = visibleRows()[selectedRow]
+      if (row) void activateRow(row)
+      return
+    }
+  }
   // Protobuf omits CLICK_EVENT (0), and some hosts deliver it on textEvent.
   // Reading only sysEvent made TAP TO TALK look dead on those builds.
   if (isEventType(event, 0) && !event.listEvent) {
@@ -1088,6 +1101,11 @@ async function phoneApprove(choice: string): Promise<void> {
   }
   updatePhoneUI(true)
   await redraw()
+}
+
+async function phoneInputChoice(choice: string): Promise<void> {
+  if (!pendingInput) return
+  await answerInteractiveChoice(choice)
 }
 
 async function selectDevice(name: string): Promise<void> {
@@ -1682,6 +1700,7 @@ function scheduleHistoryConfirmation(): void {
 function showInteractivePrompt(prompt: InteractivePrompt): void {
   pendingInput = prompt
   lastInputPrompt = prompt.prompt
+  if (screen !== 'approval') approvalReturnScreen = screen
   screen = 'approval'
   rows = prompt.options.map((option) => ({ label: option.label, action: 'input-option', value: option.id }))
   selectedRow = 0
@@ -2017,11 +2036,38 @@ async function sendInput(text: string, terminal: boolean): Promise<void> {
   await redraw()
 }
 
-async function postSessionInput(device: Device, sessionID: string, text: string): Promise<unknown> {
+async function postSessionInput(device: Device, sessionID: string, text: string, choice = false): Promise<unknown> {
   return requestJson(device, `/api/v1/sessions/${encodeURIComponent(sessionID)}/input`, {
     method: 'POST',
-    body: { text },
+    body: choice ? { text, choice: true } : { text },
   })
+}
+
+/** Answer a harness selector. This is not a chat turn: the runtime must send
+ * the selected option into the open picker instead of treating it as a message
+ * that should be queued for the next turn. */
+async function sendInteractiveChoice(choice: string): Promise<void> {
+  const session = activeSession
+  const device = activeSessionDevice ?? activeDevice
+  if (!device || !session) throw new Error('No active Capri session is attached')
+  const response = await postSessionInput(device, session.id, choice, true) as { accepted?: boolean } | undefined
+  if (!response?.accepted) throw new Error('Selection was not accepted')
+}
+
+async function answerInteractiveChoice(choice: string): Promise<void> {
+  if (!activeSession || !pendingInput) return
+  const answeredPrompt = pendingInput.prompt
+  try {
+    await sendInteractiveChoice(choice)
+    pendingInput = undefined
+    lastInputPrompt = answeredPrompt
+    screen = approvalReturnScreen === 'approval' ? 'chat' : approvalReturnScreen
+    status = 'LIVE  ·  TAP TO TALK'
+  } catch (error) {
+    status = error instanceof Error ? error.message.toUpperCase() : 'Could not send selection'
+  }
+  updatePhoneUI(true)
+  await redraw()
 }
 
 function cancelReview(): void {
@@ -2170,19 +2216,7 @@ async function activateRow(row: Row): Promise<void> {
     return
   }
   if (row.action === 'input-option') {
-    if (!activeSession || !pendingInput) return
-    try {
-      const choice = row.value ?? row.label
-      const answeredPrompt = pendingInput.prompt
-      await sendInput(choice, false)
-      pendingInput = undefined
-      lastInputPrompt = answeredPrompt
-      status = 'LIVE  ·  TAP TO TALK'
-      await redraw()
-    } catch (error) {
-      status = error instanceof Error ? error.message : 'Could not send selection'
-      await redraw()
-    }
+    await answerInteractiveChoice(row.value ?? row.label)
     return
   }
   if (row.action === 'cancel') {

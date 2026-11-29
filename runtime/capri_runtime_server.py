@@ -437,6 +437,16 @@ def detect_approval(agent, text):
     return {"agent": agent, "prompt": prompt, "options": options}
 
 
+def choice_payload(text):
+    """Validate a harness selector answer, e.g. Codex's '2' hook-review row."""
+    value = text.strip()
+    if not value or len(value) > 64:
+        raise ValueError("Choice is empty or too long")
+    if not re.fullmatch(r"[0-9A-Za-z()/._: \-]+", value):
+        raise ValueError("Choice contains unsupported characters")
+    return value
+
+
 def approval_keystrokes(session, choice):
     options = (session.approval or {}).get("options", [])
     ids = [option.get("id") for option in options]
@@ -1462,8 +1472,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 data = self.read_json()
                 text = str(data.get("text", ""))
-                if not text or len(text) > 12000:
+                choice_mode = bool(data.get("choice"))
+                if not text or len(text) > (64 if choice_mode else 12000):
                     self.send_json(*api_error("Input is empty or too long"))
+                    return
+                if choice_mode:
+                    # A selector answer is not a chat turn. The normal input
+                    # guard correctly refuses to type chat text into a picker,
+                    # so choice sends use an explicit, narrow path instead.
+                    try:
+                        payload = choice_payload(text)
+                    except ValueError as error:
+                        self.send_json(*api_error(str(error)))
+                        return
+                    if session.done or session.process.poll() is not None:
+                        self.send_json(*api_error("Session is closed. Resume it first.", 409))
+                        return
+                    print(f"Capri choice -> {session.agent}/{session.saved_id or session.id}: {payload!r}", flush=True)
+                    session.write(payload)
+                    time.sleep(0.12)
+                    session.write("\r")
+                    time.sleep(0.25)
+                    self.send_json(200, {"accepted": True, "queued": False, "state": "Choice sent"})
                     return
                 # A busy harness is not an error. Claude Code queues typed
                 # input and turns it into a user message when the current turn
