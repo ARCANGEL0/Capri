@@ -23,7 +23,8 @@
         "https://api.assemblyai.com",
         "https://api.gladia.io",
         "https://asr.api.speechmatics.com",
-        "https://api.arcangelo.net"
+        "https://api.arcangelo.net",
+        "https://raw.githubusercontent.com"
       ]
     },
     {
