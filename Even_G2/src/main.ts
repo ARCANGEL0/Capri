@@ -8,7 +8,16 @@ import { detectInteractivePrompt, presentAgentScreen, type InteractivePrompt } f
 import { AgentOutput } from './agent-output'
 import { TerminalScreen } from './terminal-screen'
 import { connectCapriRuntime, type CapriRuntime } from './even'
-import { isSttReady, parseSttSettings, transcribe, type SttSettings } from './stt'
+import {
+  isSttReady,
+  normalizePcm16,
+  parseSttSettings,
+  pcmBytesToWav,
+  pcmStats,
+  resamplePcm16,
+  transcribe,
+  type SttSettings,
+} from './stt'
 import { maxScrollOffset, pageFromEnd, turnTranscript, wrapLine, MAX_BODY_LINES } from './chat-view'
 import { maxReviewOffset, reviewBody } from './review-text'
 import { historyLines, historyHasTurn, historyReplyAfterUser, mergeTranscript, type HistoryTurn } from './transcript-history'
@@ -1933,14 +1942,27 @@ async function stopRecording(): Promise<void> {
     status = 'TRANSCRIBING VOICE...'
     await redraw()
     const pcm = concatBuffers(audioBuffers, total)
-    const wav = pcmToWav(pcm, 16000)
+    const stats = pcmStats(pcm)
+    const seconds = stats.samples / 16000
+    if (stats.peak < 80) {
+      throw new Error(`NO SPEECH  ·  ${seconds.toFixed(1)}S  ·  PEAK ${stats.peak}`)
+    }
+    // The SDK delivers s16le bytes. The shared builder keeps those bytes paired
+    // into 16-bit samples; normalize quiet speech without attenuating healthy
+    // audio. Arc.xApi's working phone test uses 22.05 kHz, so match that rate.
+    const livePcm = normalizePcm16(pcm)
+    const arc = sttSettings.provider === 'arcxapi'
+    const wav = pcmBytesToWav(
+      arc ? resamplePcm16(livePcm, 16000, 22050) : livePcm,
+      arc ? 22050 : 16000,
+    )
     if (isSttReady(sttSettings)) {
-      promptText = await transcribe(new Blob([wav], { type: 'audio/wav' }), sttSettings)
+      promptText = await transcribe(wav, sttSettings)
     } else {
       const sttDevice = devices.find((device) => device.available)
       if (!sttDevice) throw new Error('Set up a speech provider or pair a Capri runtime first')
       const form = new FormData()
-      form.append('file', new Blob([wav], { type: 'audio/wav' }), 'capri.wav')
+      form.append('file', wav, 'capri.wav')
       form.append('model', 'g2-stt')
       const response = await requestJson(sttDevice, '/api/v1/transcribe', {
         method: 'POST',
@@ -1949,7 +1971,9 @@ async function stopRecording(): Promise<void> {
       }) as { text?: string }
       promptText = (response.text ?? '').trim()
     }
-    if (!promptText) throw new Error('Speech was not recognized')
+    if (!promptText) {
+      throw new Error(`SPEECH NOT RECOGNIZED  ·  ${seconds.toFixed(1)}S  ·  PEAK ${stats.peak}`)
+    }
     terminalInput = screen === 'terminal'
     screen = 'review'
     reviewOffset = 0
@@ -2501,27 +2525,6 @@ function concatBuffers(parts: Uint8Array[], length: number): Uint8Array {
     offset += part.byteLength
   }
   return merged
-}
-
-function pcmToWav(pcm: Uint8Array, sampleRate: number): ArrayBuffer {
-  const wav = new ArrayBuffer(44 + pcm.byteLength)
-  const view = new DataView(wav)
-  const write = (offset: number, text: string) => [...text].forEach((character, index) => view.setUint8(offset + index, character.charCodeAt(0)))
-  write(0, 'RIFF')
-  view.setUint32(4, 36 + pcm.byteLength, true)
-  write(8, 'WAVE')
-  write(12, 'fmt ')
-  view.setUint32(16, 16, true)
-  view.setUint16(20, 1, true)
-  view.setUint16(22, 1, true)
-  view.setUint32(24, sampleRate, true)
-  view.setUint32(28, sampleRate * 2, true)
-  view.setUint16(32, 2, true)
-  view.setUint16(34, 16, true)
-  write(36, 'data')
-  view.setUint32(40, pcm.byteLength, true)
-  new Uint8Array(wav, 44).set(pcm)
-  return wav
 }
 
 function agentLabel(id: string): string {

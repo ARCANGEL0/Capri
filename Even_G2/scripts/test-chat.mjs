@@ -23,6 +23,7 @@ try {
       'src/event-intent.ts',
       'src/runtime-choice.ts',
       'src/transcript-history.ts',
+      'src/stt.ts',
     ],
     outdir: dir,
     format: 'esm',
@@ -43,6 +44,18 @@ try {
   const { eventTypeOf, isEventType, menuIDFromEvent } = await import(pathToFileURL(join(dir, 'event-intent.js')).href)
   const { runtimeChoices } = await import(pathToFileURL(join(dir, 'runtime-choice.js')).href)
   const { historyLines, historyHasTurn, historyReplyAfterUser, mergeTranscript } = await import(pathToFileURL(join(dir, 'transcript-history.js')).href)
+  const { pcmStats, normalizePcm16, resamplePcm16, pcmBytesToWav } = await import(pathToFileURL(join(dir, 'stt.js')).href)
+
+  const samplesToBytes = (samples) => {
+    const bytes = new Uint8Array(samples.length * 2)
+    const view = new DataView(bytes.buffer)
+    samples.forEach((sample, index) => view.setInt16(index * 2, sample, true))
+    return bytes
+  }
+  const bytesToSamples = (bytes) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    return Array.from({ length: Math.floor(bytes.byteLength / 2) }, (_, index) => view.getInt16(index * 2, true))
+  }
 
   // Cursor-left redraws must replace text, not concatenate it.
   const redraw = new AgentOutput()
@@ -261,6 +274,27 @@ try {
   // The transcript Send button and the typed composer take different sources.
   assert.equal(draftTextForSubmit('TRANSCRIPT READY  ·  SEND OR CANCEL', 'ship it', ''), 'ship it')
   assert.equal(draftTextForSubmit('LIVE  ·  TAP TO TALK', 'old transcript', 'typed message'), 'typed message')
+
+  // Live glasses PCM is s16le bytes. Quiet speech is boosted within a hard cap,
+  // healthy audio is left alone, and Arc.xApi gets the rate of its passing test.
+  const quiet = samplesToBytes([800, -800, 1200, -400])
+  const quietStats = pcmStats(quiet)
+  assert.equal(quietStats.samples, 4)
+  assert.equal(quietStats.peak, 1200)
+  assert.equal(pcmStats(normalizePcm16(quiet)).peak, 14000, 'quiet speech should reach the target peak')
+  const healthy = samplesToBytes([19000, -19000])
+  assert.deepEqual(bytesToSamples(normalizePcm16(healthy)), [19000, -19000], 'healthy audio must not be attenuated')
+  const silence = samplesToBytes([20, -20])
+  assert.deepEqual(bytesToSamples(normalizePcm16(silence)), [20, -20], 'near-silence must not be amplified')
+  assert.deepEqual(
+    bytesToSamples(resamplePcm16(samplesToBytes([0, 1000, 2000, 3000]), 4, 8)),
+    [0, 500, 1000, 1500, 2000, 2500, 3000, 3000],
+  )
+  const wavView = new DataView(await pcmBytesToWav(samplesToBytes([1, -2]), 22050).arrayBuffer())
+  assert.equal(wavView.getUint32(24, true), 22050)
+  assert.equal(wavView.getUint32(40, true), 4)
+  assert.equal(wavView.getInt16(44, true), 1)
+  assert.equal(wavView.getInt16(46, true), -2)
 
   // Text-only review has no native list, so unmatched host indices must fall
   // back to the app's selection instead of dropping the Send tap.

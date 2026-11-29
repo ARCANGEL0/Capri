@@ -250,6 +250,75 @@ export async function transcribe(wav: Blob, s: SttSettings): Promise<string> {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+export interface PcmStats {
+  peak: number
+  rms: number
+  samples: number
+}
+
+/** Inspect raw s16le bytes without turning them into 16-bit samples by value. */
+export function pcmStats(pcm: Uint8Array): PcmStats {
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength)
+  const count = Math.floor(pcm.byteLength / 2)
+  let peak = 0
+  let sum = 0
+  for (let index = 0; index < count; index += 1) {
+    const sample = view.getInt16(index * 2, true)
+    peak = Math.max(peak, Math.abs(sample))
+    sum += sample * sample
+  }
+  return { peak, rms: count ? Math.sqrt(sum / count) : 0, samples: count }
+}
+
+function pcm16Samples(pcm: Uint8Array): Int16Array {
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength)
+  const count = Math.floor(pcm.byteLength / 2)
+  const samples = new Int16Array(count)
+  for (let index = 0; index < count; index += 1) samples[index] = view.getInt16(index * 2, true)
+  return samples
+}
+
+function pcm16Bytes(samples: Int16Array): Uint8Array {
+  const bytes = new Uint8Array(samples.length * 2)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < samples.length; index += 1) view.setInt16(index * 2, samples[index], true)
+  return bytes
+}
+
+/** Bring quiet glasses speech into the range transcription providers expect.
+ * Never attenuate healthy audio; the gain is capped so noise cannot be blown up
+ * into fake words. */
+export function normalizePcm16(pcm: Uint8Array, targetPeak = 14000, maxGain = 12): Uint8Array {
+  const stats = pcmStats(pcm)
+  if (stats.peak < 80 || stats.peak >= targetPeak) return pcm
+  const gain = Math.min(maxGain, targetPeak / stats.peak)
+  if (gain <= 1.05) return pcm
+  const samples = pcm16Samples(pcm)
+  for (let index = 0; index < samples.length; index += 1) {
+    samples[index] = Math.max(-32768, Math.min(32767, Math.round(samples[index] * gain)))
+  }
+  return pcm16Bytes(samples)
+}
+
+/** Linear resample for s16le PCM. Arc.xApi's known-good test clip is 22.05 kHz,
+ * while the glasses deliver 16 kHz; matching that rate avoids a needless
+ * format mismatch on a provider that already works for the phone test. */
+export function resamplePcm16(pcm: Uint8Array, fromRate: number, toRate: number): Uint8Array {
+  if (fromRate === toRate) return pcm
+  const samples = pcm16Samples(pcm)
+  if (!samples.length) return pcm
+  const length = Math.max(1, Math.round(samples.length * toRate / fromRate))
+  const output = new Int16Array(length)
+  for (let index = 0; index < length; index += 1) {
+    const position = index * fromRate / toRate
+    const left = Math.floor(position)
+    const right = Math.min(samples.length - 1, left + 1)
+    const fraction = position - left
+    output[index] = Math.round(samples[left] + (samples[right] - samples[left]) * fraction)
+  }
+  return pcm16Bytes(output)
+}
+
 export function pcmBytesToWav(pcm: Uint8Array, sampleRate = 16000): Blob {
   const buffer = new ArrayBuffer(44 + pcm.byteLength)
   const view = new DataView(buffer)
