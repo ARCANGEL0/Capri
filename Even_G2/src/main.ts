@@ -354,6 +354,9 @@ let promptText = ''
 let terminalInput = false
 let audioActive = false
 let audioBusy = false
+let sendInFlight = false
+let transcribing = false
+let transcribeFrame = 0
 let audioBuffers: Uint8Array[] = []
 let renderInFlight = false
 let renderDirty = false
@@ -392,6 +395,7 @@ let sessionLoading = false
 let loadingFrame = 0
 let statusFrame = 0
 let statusTimer: number | undefined
+let transcribeTimer: number | undefined
 let lastInteractionAt = 0
 let ackUntil = 0
 let renderGeneration = 0
@@ -489,6 +493,23 @@ function startStatusScroll(): void {
     statusFrame = (statusFrame + 1) % 65536
     renderLive(true)
   }, 260)
+}
+
+function startTranscribeAnimation(): void {
+  if (transcribeTimer !== undefined) return
+  transcribeTimer = window.setInterval(() => {
+    if (!transcribing) {
+      if (transcribeTimer !== undefined) {
+        window.clearInterval(transcribeTimer)
+        transcribeTimer = undefined
+      }
+      return
+    }
+    transcribeFrame = (transcribeFrame + 1) % 4
+    const frames = ['TRANSCRIBING VOICE ·', 'TRANSCRIBING VOICE ··', 'TRANSCRIBING VOICE ···', 'TRANSCRIBING VOICE ··']
+    status = frames[transcribeFrame]
+    renderLive(true)
+  }, 200)
 }
 
 function markSessionAttached(): void {
@@ -1965,12 +1986,16 @@ async function stopRecording(): Promise<void> {
       await redraw()
       return
     }
+    transcribing = true
+    transcribeFrame = 0
+    startTranscribeAnimation()
     status = 'TRANSCRIBING VOICE...'
     await redraw()
     const pcm = concatBuffers(audioBuffers, total)
     const stats = pcmStats(pcm)
     const seconds = stats.samples / 16000
     if (stats.peak < 80) {
+      transcribing = false
       throw new Error(`NO SPEECH  ·  ${seconds.toFixed(1)}S  ·  PEAK ${stats.peak}`)
     }
     // The SDK delivers s16le bytes. The shared builder keeps those bytes paired
@@ -2009,8 +2034,10 @@ async function stopRecording(): Promise<void> {
     ]
     selectedRow = 0
     status = 'TRANSCRIPT READY  ·  SEND OR CANCEL'
+    transcribing = false
     await redraw()
   } catch (error) {
+    transcribing = false
     status = error instanceof Error ? error.message : 'STT request failed'
     await redraw()
   } finally {
@@ -2025,17 +2052,20 @@ function handleAudio(event: EvenHubEvent): void {
 }
 
 async function sendInput(text: string, terminal: boolean): Promise<void> {
+  if (sendInFlight) return
+  sendInFlight = true
   const message = text.trim()
-  if (!message) throw new Error('Nothing to send')
+  if (!message) { sendInFlight = false; throw new Error('Nothing to send') }
   const session = activeSession
   const device = activeSessionDevice ?? activeDevice
-  if (!device || !session) throw new Error('No active Capri session is attached')
+  if (!device || !session) { sendInFlight = false; throw new Error('No active Capri session is attached') }
   // Text sent while a harness prompt is open gets eaten by its option selector
   // instead of becoming a chat turn, so surface the prompt instead.
   if (!terminal && (pendingApproval || pendingInput)) {
     status = pendingApproval ? 'APPROVAL NEEDED  ·  CHOOSE FIRST' : 'INPUT NEEDED  ·  CHOOSE FIRST'
     screen = 'approval'
     await redraw()
+    sendInFlight = false
     return
   }
   // The runtime sends the body and Enter as separate PTY writes. Appending our
@@ -2044,16 +2074,21 @@ async function sendInput(text: string, terminal: boolean): Promise<void> {
   try {
     response = await postSessionInput(device, session.id, message) as typeof response
   } catch (error) {
+    sendInFlight = false
     if (!terminal) {
       status = error instanceof Error ? error.message.toUpperCase() : 'INPUT BLOCKED  ·  CHOOSE FIRST'
       await redraw()
     }
     throw error
   }
-  if (!response?.accepted) throw new Error('Input was not accepted')
+  if (!response?.accepted) {
+    sendInFlight = false
+    throw new Error('Input was not accepted')
+  }
   if (!terminal && response.state === 'Choose an option first') {
     status = 'INPUT NEEDED  ·  CHOOSE FIRST'
     await redraw()
+    sendInFlight = false
     return
   }
   const queued = Boolean(response.queued)
@@ -2085,6 +2120,7 @@ async function sendInput(text: string, terminal: boolean): Promise<void> {
     scheduleHistoryConfirmation()
   }
   await redraw()
+  sendInFlight = false
 }
 
 async function postSessionInput(device: Device, sessionID: string, text: string, choice = false): Promise<unknown> {

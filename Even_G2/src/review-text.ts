@@ -5,6 +5,19 @@ import { maxScrollOffset, pageFromEnd, wrapLine } from './chat-view'
 
 export const REVIEW_VISIBLE_LINES = 7
 
+// Cache wrapped transcript lines so scrolling only re-slices the cached
+// array instead of re-wrapping every line on every render.
+let reviewCache: { transcript: string; lines: string[] } | null = null
+
+export function getReviewWrappedLines(transcript: string): string[] {
+  if (reviewCache?.transcript === transcript) {
+    return reviewCache.lines
+  }
+  const lines = reviewTranscriptLines(transcript)
+  reviewCache = { transcript, lines }
+  return lines
+}
+
 export function reviewTranscriptLines(transcript: string): string[] {
   return (transcript || 'No transcript was captured.')
     .split('\n')
@@ -17,7 +30,7 @@ export function reviewBody(
   selected: number,
   offset: number,
 ): string[] {
-  const lines = reviewTranscriptLines(transcript)
+  const lines = getReviewWrappedLines(transcript)
   const visible = Math.max(1, REVIEW_VISIBLE_LINES - options.length - 1)
   const page = pageFromEnd(lines, offset, visible)
   return [
@@ -29,5 +42,5 @@ export function reviewBody(
 
 export function maxReviewOffset(transcript: string, optionCount: number): number {
   const visible = Math.max(1, REVIEW_VISIBLE_LINES - optionCount - 1)
-  return maxScrollOffset(reviewTranscriptLines(transcript).length, visible)
+  return maxScrollOffset(getReviewWrappedLines(transcript).length, visible)
 }
