@@ -348,6 +348,7 @@ let phoneSessionsByDevice: Record<string, SessionInfo[]> = {}
 let phoneAgentsByDevice: Record<string, Agent[]> = {}
 let phoneModelsByDevice: Record<string, Record<string, string[]>> = {}
 let status = 'Capri online'
+let latestToolAction = ''
 let chatHistory: ChatLine[] = []
 let promptText = ''
 let terminalInput = false
@@ -365,6 +366,7 @@ let agentOutput = new AgentOutput()
 let agentScreenHistory: string[] = []
 let loadedHistoryLines: string[] = []
 let lastAgentScreen = ''
+let lastShownAgentLine = ''
 let screenHistoryTimer: number | undefined
 let historyRefreshTimer: number | undefined
 let historyRefreshInFlight = false
@@ -1600,15 +1602,30 @@ function startAgentScreenHistory(): void {
     const screenText = agentOutput.text() || agentTerminal.text()
     const current = presentAgentScreen(screenText)
     if (sessionLoading && current.response) setSessionLoading(false)
-    if (current.action) status = current.action
-    else if (!pendingApproval && screen === 'chat' && /^(RUNNING|TOOL DONE)\b/.test(status)) status = 'LIVE  ·  TAP TO TALK'
+    if (current.action) {
+      // Preserve the latest tool action even when "Working..." overwrites status.
+      if (/^(?:RUNNING|TOOL DONE):/.test(current.action)) {
+        latestToolAction = current.action
+      }
+      status = current.action
+    } else if (!pendingApproval && screen === 'chat' && /^(RUNNING|TOOL DONE)\b/.test(status)) {
+      status = 'LIVE  ·  TAP TO TALK'
+      latestToolAction = ''
+    }
     const interactive = detectInteractivePrompt(screenText)
     if (interactive && interactive.prompt !== lastInputPrompt && !pendingApproval && activeSession) {
       showInteractivePrompt(interactive)
     }
     if (current.response && current.response !== lastAgentScreen) {
-      const isContinuation = lastAgentScreen && (current.response.startsWith(lastAgentScreen) || lastAgentScreen.startsWith(current.response))
-      if (lastAgentScreen && !isContinuation) {
+      // Working/Loading updates change every poll cycle (elapsed time). Keep only
+      // the latest one as the live agent line — don't accumulate them in history.
+      const isWorkingLoading = /^(?:Working|Loading)\s*\(/i.test(current.response)
+      const lastWasWorkingLoading = lastAgentScreen && /^(?:Working|Loading)\s*\(/i.test(lastAgentScreen)
+      if (!isWorkingLoading && lastAgentScreen) {
+        agentScreenHistory.push(lastAgentScreen)
+        if (agentScreenHistory.length > 60) agentScreenHistory.splice(0, agentScreenHistory.length - 60)
+      } else if (lastWasWorkingLoading && !isWorkingLoading) {
+        // Transition from Working to a real message: push the last Working line once.
         agentScreenHistory.push(lastAgentScreen)
         if (agentScreenHistory.length > 60) agentScreenHistory.splice(0, agentScreenHistory.length - 60)
       }
@@ -1812,7 +1829,7 @@ function agentReplyCount(): number {
 }
 
 function agentChatTranscript(): string {
-  const toolLine = /^(?:RUNNING|TOOL DONE):/.test(status) ? `TOOL> ${status}` : ''
+  const toolLine = latestToolAction ? `TOOL> ${latestToolAction}` : ''
   if (!loadedHistoryLines.length) {
     // No saved history yet (a brand-new session): keep the local ordering.
     const users = chatHistory
@@ -1820,7 +1837,8 @@ function agentChatTranscript(): string {
       .map((line) => ({ text: line.text, replyCount: line.replyCount }))
     const replies = agentScreenHistory.map((reply) => reply.split('\n').map(readableReplyLine).join('\n'))
     const current = formatAgentResponse()
-    if (current && current !== agentScreenHistory.at(-1)) {
+    if (current && current !== lastShownAgentLine) {
+      lastShownAgentLine = current
       replies.push(current.split('\n').map(readableReplyLine).join('\n'))
     }
     return [toolLine, ...turnTranscript(users, replies)].filter(Boolean).join('\n\n')
@@ -1832,7 +1850,8 @@ function agentChatTranscript(): string {
     .map((line) => ({ text: line.text, replyCount: line.replyCount }))
   const replies = agentScreenHistory.map((reply) => reply.split('\n').map(readableReplyLine).join('\n'))
   const current = formatAgentResponse()
-  if (current && current !== agentScreenHistory.at(-1)) {
+  if (current && current !== lastShownAgentLine) {
+    lastShownAgentLine = current
     replies.push(current.split('\n').map(readableReplyLine).join('\n'))
   }
   return [toolLine, ...mergeTranscript(loadedHistoryLines, users, replies)].filter(Boolean).join('\n\n')
@@ -2048,6 +2067,7 @@ async function sendInput(text: string, terminal: boolean): Promise<void> {
       timestamp: Date.now(),
       replyCount: agentReplyCount(),
     })
+    lastShownAgentLine = ''
     chatOffset = 0
     chatAutoFollowing = true
     screen = 'chat'
