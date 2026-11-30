@@ -12,7 +12,7 @@ const TOOL_NAMES = 'Bash|Read|Edit|Write|Grep|Glob|Task|WebFetch|WebSearch|Searc
 const TOOL_CALL = new RegExp(`^(?:[●⏺•*·>]\\s*)?(${TOOL_NAMES})(?:\\s*\\((.*)\\)|\\s*[:—-]\\s*(.*))$`, 'i')
 const GENERIC_TOOL_CALL = /^(?:[⏺•*·>]\s*)?([A-Za-z][\w.-]*(?:__[\w.-]+)?)(?:\s*\((.*)\))$/
 const ACTION_LINE = new RegExp(`^(?:[⏺•*·>]\\s*)?(?:Running|Executing|Reading|Editing|Writing|Searching|Fetching)\\s+(${TOOL_NAMES})(?:\\s*[:(—-]\\s*(.*))?$`, 'i')
-const NATURAL_ACTION = /^(?:[⏺•*·>]\s*)?(Running|Executing|Reading|Editing|Writing|Searching|Fetching|Calling|Using|Waiting for)\s+(.+)$/i
+const NATURAL_ACTION = /^(?:[⏺•*·>]\s*)?(Running|Executing|Reading|Editing|Writing|Searching|Fetching|Calling|Using|Waiting for|Working|Loading)\s+(.+)$/i
 
 export function presentAgentScreen(raw: string): AgentPresentation {
   const source = raw.split('\n').map((line) => line.replace(/[ \t]+/g, ' ').trim()).filter(Boolean)
@@ -66,10 +66,13 @@ export function presentAgentScreen(raw: string): AgentPresentation {
       inReasoning = false
       continue
     }
-    if (inReasoning || isToolCall(rawLine) || ACTION_LINE.test(rawLine) || NATURAL_ACTION.test(rawLine) || GENERIC_TOOL_CALL.test(rawLine)) {
+    if (inReasoning || isToolCall(rawLine) || ACTION_LINE.test(rawLine) || GENERIC_TOOL_CALL.test(rawLine)) {
       inToolResult = isToolCall(rawLine)
       continue
     }
+    // "Working"/"Loading" show as assistant text on the lens; other action
+    // verbs (Running, Executing, ...) set the status bar via findAction only.
+    if (NATURAL_ACTION.test(rawLine) && !/^(?:Working|Loading)\b/i.test(rawLine)) continue
     if (isToolOutput(line)) continue
     if (inToolResult) {
       if (!isAssistantMessage(originalLine)) continue
