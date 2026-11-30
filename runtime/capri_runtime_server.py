@@ -37,6 +37,7 @@ MAX_BODY = 12 * 1024 * 1024
 MAX_SESSIONS = 6
 SESSION_SCAN_LIMIT = max(0, int(os.environ.get("CAPRI_SESSION_SCAN_LIMIT", "0")))
 SESSION_COMMAND_TIMEOUT = max(0.5, float(os.environ.get("CAPRI_SESSION_COMMAND_TIMEOUT", "3")))
+SESSION_EXPORT_TIMEOUT = max(10, float(os.environ.get("CAPRI_SESSION_EXPORT_TIMEOUT", "20")))
 MODEL_CACHE = {}
 MODEL_CACHE_PATH = Path(os.environ.get("CAPRI_RUNTIME_MODEL_CACHE", str(HOME / ".cache" / "capri" / "models.json")))
 MODEL_CACHE_TTL = 1800
@@ -644,49 +645,110 @@ def history_turn(role, text):
     return None
 
 
-def opencode_history(session_id):
-    database = Path(os.environ.get("OPENCODE_DB", str(HOME / ".local" / "share" / "opencode" / "opencode.db")))
-    if not database.exists() or not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id):
-        return []
-    try:
-        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
-        rows = connection.execute(
-            "select m.id, m.data, p.data from message m "
-            "left join part p on p.message_id = m.id "
-            "where m.session_id = ? order by m.time_created asc, p.time_created asc",
-            (session_id,),
-        ).fetchall()
-        connection.close()
-    except (OSError, sqlite3.Error):
+def opencode_export_turns(data):
+    """Read dialogue from `opencode session export`, skipping tool/reasoning parts."""
+    messages = data.get("messages") if isinstance(data, dict) else data
+    if not isinstance(messages, list):
         return []
     turns = []
-    current_id, current_role, current_parts = None, "", []
-    for message_id, message_data, part_data in rows:
-        if not message_id:
+    for message in messages:
+        if not isinstance(message, dict):
             continue
-        if current_id is not None and message_id != current_id:
-            turn = history_turn(current_role, "\n".join(current_parts))
-            if turn:
-                turns.append(turn)
-            current_parts = []
-        if current_id != message_id:
-            try:
-                current_role = str(json.loads(message_data).get("role") or "")
-            except (json.JSONDecodeError, TypeError, AttributeError):
-                current_role = ""
-            current_id = message_id
-        if part_data:
-            try:
-                part = json.loads(part_data)
-            except (json.JSONDecodeError, TypeError):
-                part = {}
-            # Reasoning parts are internal; only text parts belong on the lens.
-            if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
-                current_parts.append(part["text"])
-    turn = history_turn(current_role, "\n".join(current_parts))
-    if turn:
-        turns.append(turn)
+        role = message.get("role") or message.get("type") or ""
+        parts = []
+        text = message.get("text")
+        if isinstance(text, str):
+            parts.append(text)
+        content = message.get("content")
+        if isinstance(content, str):
+            if content not in parts:
+                parts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                # Reasoning and tool parts are internal; only text belongs on the lens.
+                if part.get("type") == "text" and isinstance(part.get("text"), str):
+                    value = part["text"]
+                    if value not in parts:
+                        parts.append(value)
+        turn = history_turn(role, "\n".join(parts))
+        if turn:
+            turns.append(turn)
     return turns[-400:]
+
+
+def opencode_export_history(session_id):
+    binary = command_path("opencode")
+    if not binary:
+        return []
+    try:
+        result = subprocess.run(
+            [binary, "session", "export", session_id],
+            capture_output=True,
+            text=True,
+            timeout=SESSION_EXPORT_TIMEOUT,
+            cwd=HOME,
+            env=process_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if result.returncode != 0:
+        return []
+    try:
+        data = json.loads(result.stdout)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return opencode_export_turns(data)
+
+
+def opencode_history(session_id):
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", session_id):
+        return []
+    database = Path(os.environ.get("OPENCODE_DB", str(HOME / ".local" / "share" / "opencode" / "opencode.db")))
+    turns = []
+    if database.exists():
+        try:
+            connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
+            rows = connection.execute(
+                "select m.id, m.data, p.data from message m "
+                "left join part p on p.message_id = m.id "
+                "where m.session_id = ? order by m.time_created asc, p.time_created asc",
+                (session_id,),
+            ).fetchall()
+            connection.close()
+        except (OSError, sqlite3.Error):
+            rows = []
+        current_id, current_role, current_parts = None, "", []
+        for message_id, message_data, part_data in rows:
+            if not message_id:
+                continue
+            if current_id is not None and message_id != current_id:
+                turn = history_turn(current_role, "\n".join(current_parts))
+                if turn:
+                    turns.append(turn)
+                current_parts = []
+            if current_id != message_id:
+                try:
+                    current_role = str(json.loads(message_data).get("role") or "")
+                except (json.JSONDecodeError, TypeError, AttributeError):
+                    current_role = ""
+                current_id = message_id
+            if part_data:
+                try:
+                    part = json.loads(part_data)
+                except (json.JSONDecodeError, TypeError):
+                    part = {}
+                # Reasoning parts are internal; only text parts belong on the lens.
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                    current_parts.append(part["text"])
+        turn = history_turn(current_role, "\n".join(current_parts))
+        if turn:
+            turns.append(turn)
+    if turns:
+        return turns[-400:]
+    # Current OpenCode CLI sessions live outside the local SQLite database.
+    return opencode_export_history(session_id)
 
 
 def claude_history(session_id):

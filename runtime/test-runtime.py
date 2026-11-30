@@ -2,6 +2,9 @@
 """Regression checks for Capri runtime input-state decisions."""
 import importlib.util
 import json
+import os
+import sqlite3
+import tempfile
 from pathlib import Path
 
 
@@ -109,5 +112,62 @@ try:
 finally:
     runtime.cli_sessions = original_cli_sessions
     runtime.opencode_sessions = original_opencode_sessions
+
+# CLI-only OpenCode sessions are absent from the local SQLite file. Their
+# export contains user text and assistant `content[].type == "text"` parts;
+# reasoning and tool parts must stay off the glasses.
+export_data = {
+    "messages": [
+        {"id": "m1", "type": "user", "text": "Show old chat"},
+        {"id": "m2", "type": "assistant", "content": [
+            {"type": "reasoning", "text": "internal scratchpad"},
+            {"type": "tool", "text": "tool payload"},
+            {"type": "text", "text": "Answered from CLI export."},
+        ]},
+    ]
+}
+parsed = runtime.opencode_export_turns(export_data)
+assert parsed == [
+    {"role": "user", "text": "Show old chat"},
+    {"role": "assistant", "text": "Answered from CLI export."},
+], "export parser must keep only dialogue"
+
+original_command_path = runtime.command_path
+original_run = runtime.subprocess.run
+original_db = os.environ.get("OPENCODE_DB")
+export_calls = []
+try:
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "opencode.db"
+        connection = sqlite3.connect(database)
+        connection.execute("create table message (id text, data text, time_created integer, session_id text)")
+        connection.execute("create table part (message_id text, data text, time_created integer)")
+        connection.close()
+        os.environ["OPENCODE_DB"] = str(database)
+
+        runtime.command_path = lambda agent: "/usr/bin/opencode"
+
+        class FakeExportProcess:
+            returncode = 0
+            stdout = json.dumps(export_data)
+            stderr = ""
+
+        def fake_export_run(command, **kwargs):
+            export_calls.append((command, kwargs))
+            return FakeExportProcess()
+
+        runtime.subprocess.run = fake_export_run
+        history = runtime.opencode_history("ses_cli_only")
+        assert history == parsed, "empty DB must fall back to CLI export"
+        command, kwargs = export_calls[0]
+        assert command == ["/usr/bin/opencode", "session", "export", "ses_cli_only"]
+        assert kwargs["timeout"] >= 10, "export timeout must allow a full transcript"
+finally:
+    runtime.command_path = original_command_path
+    runtime.subprocess.run = original_run
+    if original_db is None:
+        os.environ.pop("OPENCODE_DB", None)
+    else:
+        os.environ["OPENCODE_DB"] = original_db
 
 print("runtime input-state regressions passed")
