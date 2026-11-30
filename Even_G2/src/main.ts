@@ -1603,12 +1603,13 @@ function startAgentScreenHistory(): void {
     const current = presentAgentScreen(screenText)
     if (sessionLoading && current.response) setSessionLoading(false)
     if (current.action) {
-      // Preserve the latest tool action even when "Working..." overwrites status.
-      if (/^(?:RUNNING|TOOL DONE):/.test(current.action)) {
+      status = current.action
+      // Track real tool actions separately from "Working"/"Loading" status.
+      // findAction returns "RUNNING: Working..." for idle lines; ignore those.
+      if (/^(?:RUNNING|TOOL DONE):\s*(?!WORKING|LOADING)/i.test(current.action)) {
         latestToolAction = current.action
       }
-      status = current.action
-    } else if (!pendingApproval && screen === 'chat' && /^(RUNNING|TOOL DONE)\b/.test(status)) {
+    } else if (!pendingApproval && screen === 'chat') {
       status = 'LIVE  ·  TAP TO TALK'
       latestToolAction = ''
     }
