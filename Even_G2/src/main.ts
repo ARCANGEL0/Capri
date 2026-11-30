@@ -747,7 +747,12 @@ function handleEvent(event: EvenHubEvent): void {
       toggleRecording()
     } else {
       const row = visibleRows()[selectedRow]
-      if (row) void activateRow(row)
+      if (row) {
+        // Paint the acknowledgement marker immediately so a ring tap shows
+        // › on the lens without waiting for the async action below.
+        void redraw(false)
+        void activateRow(row)
+      }
     }
     return
   }

@@ -1,4 +1,3 @@
-import capriShieldBadge from '../icons/custom/CapriShieldBadge.png?url'
 import { EMPTY_STT, STT_PROVIDERS, type SttSettings } from './stt'
 import { draftTextForSubmit, isReviewingDraft } from './phone-draft'
 
@@ -678,7 +677,7 @@ export class PhoneUI {
       <div class="phone-shell">
         <header class="phone-header">
           <div class="brand-lockup">
-            <div class="brand-mark" aria-hidden="true"><img class="brand-icon" src="${capriShieldBadge}" alt=""><span class="brand-cursor"></span></div>
+            <div class="brand-mark" aria-hidden="true"><span class="brand-cursor"></span></div>
             <div><div class="brand-name">CAPRI</div><div class="brand-caption">CYBERDECK CONTROL</div></div>
           </div>
           <div class="header-actions"><span class="header-state">${state.devices.filter((device) => device.online).length} LINKED</span><button class="icon-button" type="button" data-action="refresh" aria-label="Refresh deck status">Sync</button></div>

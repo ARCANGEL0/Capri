@@ -7,7 +7,7 @@
 //
 // Grey levels 0-15: 0 is off (see-through), 15 is brightest green on hardware.
 
-import { BRIGHT, hudBadge, MID, Pixels, SCREEN_W } from './canvas'
+import { BRIGHT, MID, Pixels, SCREEN_W } from './canvas'
 import { CAPRI_MARK, CAPRI_SHIELD_BITMAP, CAPRI_SPLASH_LOADER, CAPRI_SPLASH_LOADER_NODE, ICONS, type IconName } from './art'
 
 const RIGHT = SCREEN_W - 4
@@ -35,8 +35,7 @@ function scrollText(p: Pixels, value: string, px: number, maxWidth: number, fram
 }
 
 function header(p: Pixels, title: string, _mark: { index: number; count: number } | null, status = '', frame = 0): void {
-  if (hudBadge) p.image(hudBadge, 22, 8, 32)
-  else p.svg(CAPRI_MARK, 24, 35, 4, 18, BRIGHT, 1.2)
+  p.svg(CAPRI_MARK, 24, 35, 4, 18, BRIGHT, 1.2)
   const titleSize = title.startsWith('CAPRI') ? 16 : TITLE_PX
   const titleWidth = title.startsWith('CAPRI') ? 450 : 360
   const titleText = p.fit(title, titleSize, titleWidth)

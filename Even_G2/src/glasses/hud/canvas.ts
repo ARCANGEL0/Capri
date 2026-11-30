@@ -7,7 +7,6 @@
 // drawing, so antialiased edges stay as real grey steps on the glass.
 
 import fontUrl from './fonts/jetbrains-mono-bold.woff2?url'
-import badgeUrl from '../../../icons/custom/CapriShield.png?url'
 
 export const SCREEN_W = 576
 export const SCREEN_H = 288
@@ -18,21 +17,6 @@ export const DIM = 5
 
 const FONT_FAMILY = 'HudMono'
 let fontReady: Promise<void> | null = null
-export let hudBadge: HTMLImageElement | null = null
-
-function loadImage(url: string, name: string): Promise<HTMLImageElement> {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const image = new Image()
-    image.onload = () => resolve(image)
-    image.onerror = () => reject(new Error(`${name} failed to load`))
-    image.src = url
-  })
-}
-
-export async function loadHudAssets(): Promise<void> {
-  if (hudBadge) return
-  hudBadge ??= await loadImage(badgeUrl, 'Capri badge')
-}
 
 export function loadHudFont(): Promise<void> {
   if (!fontReady) {

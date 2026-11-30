@@ -8,7 +8,7 @@
 
 import type { CapriRuntime } from '../../even'
 import type { IconName } from './art'
-import { Pixels, loadHudAssets, loadHudFont, tileKey, tilePng } from './canvas'
+import { Pixels, loadHudFont, tileKey, tilePng } from './canvas'
 import { BOX_LAYOUT as FRAME_LAYOUT, FULL_LAYOUT, LIVE_LAYOUT, LIST_LAYOUT, SPLASH_LAYOUT, SPLASH_MARK, type Layout } from './layouts'
 import {
   drawActions,
@@ -125,7 +125,7 @@ export class Hud {
   }
 
   private async drain(): Promise<void> {
-    await Promise.all([loadHudFont(), loadHudAssets()])
+    await loadHudFont()
     let failures = 0
     while (this.next) {
       const view = this.next
