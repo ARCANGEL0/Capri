@@ -9,12 +9,11 @@
 import type { CapriRuntime } from '../../even'
 import type { IconName } from './art'
 import { Pixels, loadHudFont, tileKey, tilePng } from './canvas'
-import { BOX_LAYOUT as FRAME_LAYOUT, FULL_LAYOUT, LIVE_LAYOUT, LIST_LAYOUT, SPLASH_LAYOUT, SPLASH_MARK, type Layout } from './layouts'
+import { BOX_LAYOUT as FRAME_LAYOUT, DEVICES_LAYOUT, FULL_LAYOUT, LIVE_LAYOUT, LIST_LAYOUT, SPLASH_LAYOUT, SPLASH_MARK, type Layout } from './layouts'
 import {
   drawActions,
   drawApproval,
   drawBox,
-  drawDevices,
   drawList,
   drawLive,
   drawSplash,
@@ -44,6 +43,7 @@ export type HudView = (
 
 function layoutFor(view: HudView): Layout {
   if (view.kind === 'box') return FRAME_LAYOUT
+  if (view.kind === 'devices') return DEVICES_LAYOUT
   if (view.kind === 'live' || view.kind === 'approval') return LIVE_LAYOUT
   if (view.kind === 'list') return LIST_LAYOUT
   if (view.kind === 'splash') return SPLASH_LAYOUT
@@ -53,7 +53,6 @@ function layoutFor(view: HudView): Layout {
 function draw(view: HudView): Pixels {
   const p = new Pixels()
   switch (view.kind) {
-    case 'devices': drawDevices(p, view.data); break
     case 'actions': drawActions(p, view.data); break
     case 'list': drawList(p, view.data); break
     case 'live': drawLive(p, view.data); break
@@ -70,6 +69,7 @@ const SLOTS: TextSlot[] = ['count', 'body', 'hint']
 
 function textsFor(view: HudView): Record<TextSlot, string> {
   if (view.kind === 'live') return liveTexts(view.data, view.ack)
+  if (view.kind === 'devices') return devicesTexts(view.data, view.ack)
   if (view.kind === 'approval') return approvalTexts({
     title: view.data.title,
     prompt: view.data.prompt,
@@ -104,6 +104,24 @@ function listBodyText(data: Extract<HudView, { kind: 'list' }>['data']): string 
     }
   })
   return lines.join('\n')
+}
+
+function devicesTexts(data: Extract<HudView, { kind: 'devices' }>['data'], ack = false): Record<TextSlot, string> {
+  const rows = data.rows
+  const visible = 3
+  const start = Math.max(0, Math.min(data.selected - 1, rows.length - visible))
+  const shown = rows.slice(start, start + visible)
+  const lines = shown.map((row, index) => {
+    const active = start + index === data.selected
+    const marker = active ? '▶' : '·'
+    const status = row.online ? 'ONLINE' : 'OFFLINE'
+    return `${marker} ${row.name}  ·  ${row.ip || '—'}  ·  ${status}`
+  }).join('\n')
+  return {
+    count: `${data.title}  ·  ${data.footer.left}`,
+    body: lines || '—',
+    hint: `${ack ? '› ' : ''}↑↓ NAVIGATE  ·  TAP SELECT`,
+  }
 }
 
 export class Hud {

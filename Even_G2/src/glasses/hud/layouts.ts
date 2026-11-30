@@ -20,7 +20,7 @@ export interface LineBox {
 }
 
 export interface Layout {
-  key: 'full' | 'live' | 'list' | 'box' | 'splash'
+  key: 'full' | 'live' | 'list' | 'box' | 'splash' | 'devices'
   images: readonly Tile[]
   texts: Partial<Record<TextSlot, TextBox>>
   lines: readonly LineBox[]
@@ -75,4 +75,17 @@ export const SPLASH_LAYOUT: Layout = {
   images: TILES,
   texts: {},
   lines: [],
+}
+
+// Device list is text-only too: rows render as firmware text so selection
+// changes don't require uploading four image tiles over BLE.
+export const DEVICES_LAYOUT: Layout = {
+  key: 'devices',
+  images: [],
+  texts: {
+    count: { id: 21, name: 'count', x: 420, y: 2, width: 146, height: 30, color: 4 },
+    body: { id: 22, name: 'body', x: 26, y: 48, width: 522, height: 160, color: 4 },
+    hint: { id: 23, name: 'hint', x: 14, y: 232, width: 552, height: 34, color: 2 },
+  },
+  lines: [{ id: 24, name: 'rule', x: 4, y: 44, width: 568, height: 2, color: 9 }],
 }

@@ -68,47 +68,6 @@ function cornerTicks(p: Pixels, x: number, y: number, w: number, h: number): voi
   p.line(x + w + 8, y + h - 12, x + w + 8, y + h - 2, BRIGHT, 1)
 }
 
-// ---------- devices: tailnet deck ----------
-
-export interface DevicesData {
-  title: string
-  page: { index: number; count: number }
-  rows: Array<{ name: string; ip: string; online: boolean; available: boolean; ssh?: string }>
-  selected: number
-  footer: { left: string; right?: string }
-}
-
-export function drawDevices(p: Pixels, d: DevicesData): void {
-  header(p, d.title, d.page)
-  // Device ports: a straight cyberframe with small cut-ins, never a large hexagon.
-  p.line(34, 76, 542, 76, MID, 2)
-  p.line(24, 86, 24, 208, MID, 2)
-  p.line(34, 218, 542, 218, MID, 2)
-  p.line(552, 86, 552, 208, MID, 2)
-  p.path([[34, 76], [24, 86]], MID, 2)
-  p.path([[24, 208], [34, 218]], MID, 2)
-  p.path([[542, 76], [552, 86]], MID, 2)
-  p.path([[552, 208], [542, 218]], MID, 2)
-  p.line(42, 92, 42, 204, 6, 1)
-  p.line(32, 92, 42, 82, MID, 1)
-  p.line(548, 204, 560, 192, MID, 1)
-
-  const start = Math.max(0, Math.min(d.selected - 2, d.rows.length - 3))
-  d.rows.slice(start, start + 3).forEach((row, i) => {
-    const index = start + i
-    const active = index === d.selected
-    const y = 92 + i * 38
-    p.text(String(index + 1).padStart(2, '0'), 54, y, 12, active ? BRIGHT : 7)
-    p.text(active ? '>' : '·', 86, y - 2, 16, active ? BRIGHT : 7)
-    p.text(p.fit(row.name, 21, 172), 108, y - 4, 21, active ? BRIGHT : 11)
-    p.text(p.fit(row.ip || '—', 15, 150), 304, y - 1, 15, active ? 11 : 8)
-    p.circle(456, y + 6, 4, row.online ? (active ? BRIGHT : 10) : 4, true)
-    p.text(row.online ? 'ONLINE' : 'OFFLINE', 470, y - 1, 13, row.online ? (active ? BRIGHT : 10) : 5)
-  })
-  p.text('↑↓ NAVIGATE', 12, FOOTER_Y, 12, 10)
-  p.text('TAP SELECT', RIGHT - 8, FOOTER_Y, 12, 10, 'right')
-}
-
 // ---------- actions: deck quick choices ----------
 
 export interface ActionsData {
