@@ -78,7 +78,7 @@ function textsFor(view: HudView): Record<TextSlot, string> {
     status: view.data.footer.left,
   }, view.ack)
   if (view.kind === 'box') return { count: view.count || ' ', body: view.body || ' ', hint: view.hint || ' ' }
-  if (view.kind === 'list') return { count: ' ', body: `${view.ack ? '› ' : ''}${listBodyText(view.data)}`, hint: ' ' }
+  if (view.kind === 'list') return { count: `${view.data.title}  ·  ${view.data.footer.left}`, body: `${view.ack ? '› ' : ''}${listBodyText(view.data)}`, hint: '↑↓ NAVIGATE  ·  TAP SELECT' }
   if (view.kind === 'splash') return { count: ' ', body: view.text || ' ', hint: ' ' }
   return { count: ' ', body: ' ', hint: ' ' }
 }

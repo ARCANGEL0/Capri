@@ -42,16 +42,17 @@ export const LIVE_LAYOUT: Layout = {
   lines: [{ id: 14, name: 'live-rule', x: 8, y: 222, width: 560, height: 2, color: 9 }],
 }
 
-// Lists keep their bevels and column labels in the raster tiles, while the
-// changing rows live in a firmware text container. Selection swipes then
-// update one text payload instead of re-uploading four image tiles.
+// Lists keep their text in a firmware text container so selection swipes
+// update one payload instead of uploading image tiles over BLE. No images.
 export const LIST_LAYOUT: Layout = {
   key: 'list',
-  images: TILES,
+  images: [],
   texts: {
-    body: { id: 7, name: 'list-body', x: 38, y: 88, width: 520, height: 112, color: 4 },
+    count: { id: 6, name: 'count', x: 420, y: 2, width: 146, height: 30, color: 4 },
+    body: { id: 7, name: 'list-body', x: 14, y: 48, width: 548, height: 170, color: 4 },
+    hint: { id: 8, name: 'hint', x: 14, y: 232, width: 552, height: 34, color: 2 },
   },
-  lines: [],
+  lines: [{ id: 10, name: 'rule', x: 4, y: 44, width: 568, height: 2, color: 9 }],
 }
 
 const HEADER_H = 48
