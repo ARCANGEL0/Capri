@@ -28,6 +28,7 @@ import { ACK_PULSE_MS, interactionActive, moveSelection, swipePageDelta } from '
 import { sortSessionsByLastUsed } from './session-order'
 import { Hud, type HudView } from './glasses/hud/display'
 import { extractActivity } from './session-activity'
+import { formatElapsed } from './hud-text'
 import { SPLASH_LAYOUT } from './glasses/hud/layouts'
 import {
   PhoneUI,
@@ -355,6 +356,7 @@ let promptText = ''
 let terminalInput = false
 let audioActive = false
 let audioBusy = false
+let audioStartedAt = 0
 let sendInFlight = false
 let transcribing = false
 let transcribeFrame = 0
@@ -1908,7 +1910,7 @@ async function flushLiveRender(activeHud: Hud, skipPhoneUpdate = false, generati
   renderInFlight = true
   try {
     if (generation !== renderGeneration) return
-    let view: HudView
+    let view: HudView | undefined
     if (screen === 'briefing') {
       const rawText = agentTranscript || agentOutput.text()
       const cleanText = sanitizeOutput(rawText)
@@ -1917,25 +1919,56 @@ async function flushLiveRender(activeHud: Hud, skipPhoneUpdate = false, generati
         kind: 'briefing',
         data: { activity, angle: briefingAngle, page: briefingPage },
       })
-    } else {
-      const heading = screenTitle()
-      const content = screen === 'chat' ? formatChat() : formatTerminal()
-      const bodyText = screen === 'chat' && activeSession?.agent !== 'terminal' ? content : pxTruncate(content, 552)
-      view = withAck({
-        kind: 'live',
-        data: {
-          title: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'CAPRI' : `CAPRI  //  ${heading}`,
-          page: { index: 0, count: 1 },
-          lines: bodyText.split('\n'),
-          active: true,
-          loading: sessionLoading,
-          loadingFrame,
-          statusFrame,
-          status: liveHistoryStatus(),
-          footer: { left: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'LIVE  ·  TAP TO TALK' : status },
-        },
-      })
+    } else if (screen === 'chat' || screen === 'terminal') {
+      if (audioActive && activeSession?.agent !== 'terminal') {
+        const elapsedSeconds = audioStartedAt ? Math.floor((Date.now() - audioStartedAt) / 1000) : 0
+        const steps = [
+          { label: 'Listen', state: 'done' as const },
+          { label: 'Transcribe', state: audioBusy ? 'active' as const : 'pending' as const },
+          { label: 'Send', state: 'pending' as const },
+          { label: 'Review', state: 'pending' as const },
+        ]
+        view = withAck({
+          kind: 'working',
+          data: {
+            title: screenTitle(),
+            page: { index: 0, count: 1 },
+            active: true,
+            loading: sessionLoading,
+            loadingFrame,
+            statusFrame,
+            status: audioBusy ? 'TRANSCRIBING VOICE...' : '● LISTENING · TAP TO STOP',
+            activitySteps: steps,
+            elapsed: formatElapsed(elapsedSeconds),
+            stepCount: 2,
+            fileCount: agentScreenHistory.length,
+            additions: agentScreenHistory.length,
+            deletions: 0,
+            tokenCount: '',
+            footer: { left: '● LISTENING · TAP TO STOP' },
+          },
+        })
+      } else {
+        const heading = screenTitle()
+        const content = screen === 'chat' ? formatChat() : formatTerminal()
+        const bodyText = screen === 'chat' && activeSession?.agent !== 'terminal' ? content : pxTruncate(content, 552)
+        view = withAck({
+          kind: 'live',
+          data: {
+            title: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'CAPRI' : `CAPRI  //  ${heading}`,
+            page: { index: 0, count: 1 },
+            lines: bodyText.split('\n'),
+            active: true,
+            loading: sessionLoading,
+            loadingFrame,
+            statusFrame,
+            status: liveHistoryStatus(),
+            footer: { left: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'LIVE  ·  TAP TO TALK' : status },
+          },
+        })
+      }
     }
+    if (!view) return
     await activeHud.show(view)
     if (!activeHud) {
       status = 'Lens display update failed'
@@ -2072,6 +2105,7 @@ async function startRecording(): Promise<void> {
       return
     }
     audioActive = true
+    audioStartedAt = Date.now()
     status = '● LISTENING  ·  TAP TO STOP'
     await redraw()
   } catch (error) {
@@ -2626,6 +2660,42 @@ function viewForScreen(): HudView | undefined {
     }
   }
   if (screen === 'chat' || screen === 'terminal') {
+    // Image 2: Working screen while audio is active — activity list on left,
+    // graph image tile on right, elapsed/stats at bottom left.
+    if (audioActive && activeSession?.agent !== 'terminal') {
+      const steps = [
+        { label: 'Listen', state: 'allowed' as const },
+        { label: 'Transcribe', state: 'active' as const },
+        { label: 'Send', state: 'pending' as const },
+        { label: 'Review', state: 'pending' as const },
+      ]
+      const elapsedSeconds = audioStartedAt ? Math.floor((Date.now() - audioStartedAt) / 1000) : 0
+      const activeStep = steps.findIndex(s => s.state === 'active')
+      const stepsWithState = steps.map((s, i) => ({
+        ...s,
+        state: i < activeStep ? 'done' as const : i === activeStep ? 'active' as const : 'pending' as const,
+      }))
+      return {
+        kind: 'working',
+        data: {
+          title,
+          page: { index: 0, count: 1 },
+          active: true,
+          loading: sessionLoading,
+          loadingFrame,
+          statusFrame,
+          status: audioBusy ? 'TRANSCRIBING VOICE...' : '● LISTENING · TAP TO STOP',
+          activitySteps: stepsWithState,
+          elapsed: formatElapsed(elapsedSeconds),
+          stepCount: activeStep + 1,
+          fileCount: agentScreenHistory.length,
+          additions: agentScreenHistory.length,
+          deletions: 0,
+          tokenCount: '',
+          footer: { left: '● LISTENING · TAP TO STOP' },
+        },
+      }
+    }
     return {
       kind: 'live',
       data: {

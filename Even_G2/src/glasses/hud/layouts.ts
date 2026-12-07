@@ -20,7 +20,7 @@ export interface LineBox {
 }
 
 export interface Layout {
-  key: 'full' | 'live' | 'list' | 'box' | 'splash' | 'devices' | 'briefing'
+  key: 'full' | 'live' | 'list' | 'box' | 'splash' | 'devices' | 'briefing' | 'working'
   images: readonly Tile[]
   texts: Partial<Record<TextSlot, TextBox>>
   lines: readonly LineBox[]
@@ -76,6 +76,21 @@ export const SPLASH_LAYOUT: Layout = {
   images: TILES,
   texts: {},
   lines: [],
+}
+
+// Working screen: top bar with status + time, left column activity list with
+// status markers, right column graph image tile, bottom left elapsed/stats.
+export const WORKING_LAYOUT: Layout = {
+  key: 'working',
+  images: [
+    { id: 30, name: 'graph', x: 288, y: 48, width: 288, height: 144 },
+  ],
+  texts: {
+    count: { id: 31, name: 'working-top', x: 8, y: 4, width: 560, height: 30, color: 4 },
+    body: { id: 32, name: 'working-body', x: 8, y: 48, width: 272, height: 174, color: 4 },
+    hint: { id: 33, name: 'working-stats', x: 8, y: 232, width: 560, height: 34, color: 2 },
+  },
+  lines: [{ id: 34, name: 'working-rule', x: 8, y: 44, width: 560, height: 2, color: 9 }],
 }
 
 // Device list is text-only too: rows render as firmware text so selection
