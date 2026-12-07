@@ -27,6 +27,7 @@ import { runtimeChoices } from './runtime-choice'
 import { ACK_PULSE_MS, interactionActive, moveSelection, swipePageDelta } from './gesture'
 import { sortSessionsByLastUsed } from './session-order'
 import { Hud, type HudView } from './glasses/hud/display'
+import { extractActivity } from './session-activity'
 import { SPLASH_LAYOUT } from './glasses/hud/layouts'
 import {
   PhoneUI,
@@ -38,7 +39,7 @@ import {
 } from './phone-ui'
 import './style.css'
 
-type Screen = 'devices' | 'session-choice' | 'new_agent' | 'new_session' | 'resume' | 'runtimes' | 'chat' | 'review' | 'approval' | 'terminal' | 'more' | 'error'
+type Screen = 'devices' | 'session-choice' | 'new_agent' | 'new_session' | 'resume' | 'runtimes' | 'chat' | 'review' | 'approval' | 'terminal' | 'more' | 'error' | 'briefing' | 'stt-error'
 type Device = { name: string; ip: string; sshHost?: string; os?: string; sshEligible?: boolean; online: boolean; baseUrl: string; token?: string; available: boolean; checking?: boolean; capriHost?: boolean; configuredName?: string; sshAvailable?: boolean; controllerName?: string }
 type Agent = { id: string; name: string; available: boolean; runtimes?: string[] }
 type SessionInfo = { id: string; agent: string; title: string; updatedAt?: number; runtime?: string; cwd?: string; needsApproval?: boolean }
@@ -401,7 +402,18 @@ let ackUntil = 0
 let renderGeneration = 0
 let loadingTimer: number | undefined
 let sttStatus = ''
+let briefingAngle = 0
+let briefingPage: 'activity' | 'files' | 'commits' = 'activity'
 let sttTesting = false
+let sttError = ''
+let sttErrorReturnScreen: Screen = 'chat'
+
+// Typewriter pacing: reveal streamed agent output line-by-line on the lens
+// so text feels like it's typing out rather than dumping in chunks.
+let typewriterQueue: string[] = []
+let typewriterTimer: number | undefined
+const TYPEWRITER_MS = 60
+let revealedLineCount = 0
 
 mountPhoneUI()
 runtimeDevicesCache = readBrowserRuntimeDevices()
@@ -482,7 +494,9 @@ function withBridgeTimeout<T>(promise: Promise<T>, timeoutMs: number, what: stri
 function startStatusScroll(): void {
   if (statusTimer !== undefined) return
   statusTimer = window.setInterval(() => {
-    if (screen !== 'chat' && screen !== 'terminal') return
+    // Clock ticks every 30s so HH:MM stays current on any visible screen.
+    if (Date.now() % 30000 < 1000 && screen !== 'devices') void redraw()
+    if (screen !== 'chat' && screen !== 'terminal' && screen !== 'briefing') return
     if (renderInFlight || interactionActive(Date.now(), lastInteractionAt)) return
     // Keep a visible "thinking" clock while the harness has accepted the
     // message but has not yet written a reply to the saved transcript.
@@ -492,7 +506,7 @@ function startStatusScroll(): void {
     }
     statusFrame = (statusFrame + 1) % 65536
     renderLive(true)
-  }, 260)
+  }, 1000)
 }
 
 function startTranscribeAnimation(): void {
@@ -663,6 +677,12 @@ async function boot(): Promise<void> {
   runtime.onSwipe((dir: 'up' | 'down') => {
     if (screen === 'error') return
     noteInteraction()
+    if (screen === 'briefing') {
+      // Rotate the constellation with swipes.
+      briefingAngle += dir === 'up' ? 0.3 : -0.3
+      void redraw(false)
+      return
+    }
     if (screen === 'chat' || screen === 'terminal') {
       const isAgentChat = screen === 'chat' && activeSession?.agent !== 'terminal'
       const step = swipePageDelta(isAgentChat || screen === 'chat' ? visibleChatLines() : visibleTerminalLines())
@@ -734,6 +754,7 @@ const MENU: Array<{ id: number; label: string }> = [
   { id: 2, label: 'Models' },
   { id: 3, label: 'Session' },
   { id: 4, label: 'More' },
+  { id: 5, label: 'Briefing' },
 ]
 
 function handleEvent(event: EvenHubEvent): void {
@@ -766,6 +787,19 @@ function handleEvent(event: EvenHubEvent): void {
   if (isEventType(event, 0) && !event.listEvent) {
     noteInteraction()
     if (screen === 'error') { goBack(); return }
+    if (screen === 'stt-error') {
+      // Retry: restart recording directly
+      screen = sttErrorReturnScreen
+      sttError = ''
+      void startRecording()
+      return
+    }
+    if (screen === 'briefing') {
+      // Cycle: activity → files → commits → activity
+      briefingPage = briefingPage === 'activity' ? 'files' : briefingPage === 'files' ? 'commits' : 'activity'
+      void redraw()
+      return
+    }
     if (screen === 'chat' || screen === 'terminal') {
       toggleRecording()
     } else {
@@ -807,6 +841,10 @@ async function handleMenu(id: number): Promise<void> {
   } else if (id === 3) {
     if (activeDevice) await openSessionChoice()
     else await refreshDevices()
+  } else if (id === 5) {
+    moreReturnScreen = screen
+    screen = 'briefing'
+    await redraw()
   } else if (id === 4) {
     moreReturnScreen = screen
     screen = 'more'
@@ -1078,6 +1116,7 @@ async function phoneDisconnect(): Promise<void> {
   const device = activeSessionDevice
   if (!session || !device) return
   streamAbort?.abort()
+  sendInFlight = false
   status = 'Jacking out...'
   updatePhoneUI(true)
   try {
@@ -1290,6 +1329,7 @@ async function showRuntimes(session: SessionInfo): Promise<void> {
 
 async function startSession(agent: string, model: string, resumeID = '', runtime = agent, forceResume = false, conflictRetried = false): Promise<void> {
   if (!activeDevice) return
+  sendInFlight = false
   loadedHistoryLines = []
   pendingResumeSession = undefined
   if (resumeID && !activeSession && !forceResume) {
@@ -1536,7 +1576,8 @@ function enqueueOutput(text: string): void {
     agentOutput.feed(text)
     agentTerminal.feed(text)
     if (settings.autoScroll && chatAutoFollowing) chatOffset = 0
-    void renderLive()
+    typewriterQueue.push(text)
+    scheduleTypewriter()
     return
   }
   const clean = sanitizeOutput(text)
@@ -1545,6 +1586,57 @@ function enqueueOutput(text: string): void {
     if (settings.autoScroll) terminalOffset = 0
   } else {
     appendChatText(clean)
+    if (settings.autoScroll && chatAutoFollowing) chatOffset = 0
+  }
+  typewriterQueue.push(clean)
+  scheduleTypewriter()
+}
+
+// Reveal agent output line-by-line on the lens so it feels like it's typing
+// out (ocuclaw-style) instead of dumping the whole chunk at once.
+function scheduleTypewriter(): void {
+  if (typewriterTimer !== undefined) return
+  typewriterTimer = window.setTimeout(() => {
+    typewriterTimer = undefined
+    drainTypewriter()
+  }, TYPEWRITER_MS)
+}
+
+function drainTypewriter(): void {
+  if (!typewriterQueue.length) return
+  // Take everything currently queued, join, split into lines, reveal one line.
+  const pending = typewriterQueue.splice(0).join('')
+  const lines = pending.split('\n')
+  // If the chunk doesn't end with a newline, the last fragment stays in the
+  // queue for the next tick (it's a partial line, not a complete one yet).
+  const complete = pending.endsWith('\n') ? lines : lines.slice(0, -1)
+  const remainder = pending.endsWith('\n') ? '' : lines[lines.length - 1]
+  if (remainder) typewriterQueue.unshift(remainder)
+  if (complete.length) {
+    const line = complete.shift()!
+    // Reveal this line by appending to the visible transcript used for display.
+    typewriterReveal(line)
+  }
+  if (complete.length || typewriterQueue.length) {
+    // More lines (or a partial remainder) still to reveal — schedule next tick.
+    typewriterQueue.unshift(...complete)
+    scheduleTypewriter()
+  }
+}
+
+// Called once per revealed line: append to visible transcript and repaint.
+function typewriterReveal(line: string): void {
+  revealedLineCount += 1
+  if (activeSession?.agent !== 'terminal') {
+    // The raw stream is already in agentTranscript; this is display-only pacing.
+    void renderLive()
+    return
+  }
+  if (screen === 'terminal') {
+    terminalText = appendTerminal(terminalText, line + '\n')
+    if (settings.autoScroll) terminalOffset = 0
+  } else {
+    appendChatText(line + '\n')
     if (settings.autoScroll && chatAutoFollowing) chatOffset = 0
   }
   void renderLive()
@@ -1779,7 +1871,7 @@ function appendTerminal(current: string, text: string): string {
 
 function renderLive(skipPhoneUpdate = false, immediate = false): void {
   const activeHud = hud
-  if (!activeRuntime || !activeHud || (screen !== 'chat' && screen !== 'terminal')) {
+  if (!activeRuntime || !activeHud || (screen !== 'chat' && screen !== 'terminal' && screen !== 'briefing')) {
     if (!skipPhoneUpdate) updatePhoneUI()
     return
   }
@@ -1807,23 +1899,34 @@ async function flushLiveRender(activeHud: Hud, skipPhoneUpdate = false, generati
   renderInFlight = true
   try {
     if (generation !== renderGeneration) return
-    const heading = screenTitle()
-    const content = screen === 'chat' ? formatChat() : formatTerminal()
-    const bodyText = screen === 'chat' && activeSession?.agent !== 'terminal' ? content : pxTruncate(content, 552)
-    const view: HudView = withAck({
-      kind: 'live',
-      data: {
-        title: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'CAPRI' : `CAPRI  //  ${heading}`,
-        page: { index: 0, count: 1 },
-        lines: bodyText.split('\n'),
-        active: true,
-        loading: sessionLoading,
-        loadingFrame,
-        statusFrame,
-        status: liveHistoryStatus(),
-        footer: { left: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'LIVE  ·  TAP TO TALK' : status },
-      },
-    })
+    let view: HudView
+    if (screen === 'briefing') {
+      const rawText = agentTranscript || agentOutput.text()
+      const cleanText = sanitizeOutput(rawText)
+      const activity = extractActivity(cleanText)
+      view = withAck({
+        kind: 'briefing',
+        data: { activity, angle: briefingAngle, page: briefingPage },
+      })
+    } else {
+      const heading = screenTitle()
+      const content = screen === 'chat' ? formatChat() : formatTerminal()
+      const bodyText = screen === 'chat' && activeSession?.agent !== 'terminal' ? content : pxTruncate(content, 552)
+      view = withAck({
+        kind: 'live',
+        data: {
+          title: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'CAPRI' : `CAPRI  //  ${heading}`,
+          page: { index: 0, count: 1 },
+          lines: bodyText.split('\n'),
+          active: true,
+          loading: sessionLoading,
+          loadingFrame,
+          statusFrame,
+          status: liveHistoryStatus(),
+          footer: { left: screen === 'chat' && activeSession?.agent !== 'terminal' ? 'LIVE  ·  TAP TO TALK' : status },
+        },
+      })
+    }
     await activeHud.show(view)
     if (!activeHud) {
       status = 'Lens display update failed'
@@ -2038,7 +2141,10 @@ async function stopRecording(): Promise<void> {
     await redraw()
   } catch (error) {
     transcribing = false
-    status = error instanceof Error ? error.message : 'STT request failed'
+    sttError = error instanceof Error ? error.message : 'STT request failed'
+    sttErrorReturnScreen = terminalInput ? 'terminal' : 'chat'
+    screen = 'stt-error'
+    status = 'TRANSCRIBE FAILED'
     await redraw()
   } finally {
     audioBusy = false
@@ -2052,78 +2158,83 @@ function handleAudio(event: EvenHubEvent): void {
 }
 
 async function sendInput(text: string, terminal: boolean): Promise<void> {
-  if (sendInFlight) return
+  if (sendInFlight) {
+    status = 'SENDING...'
+    await redraw()
+    return
+  }
   sendInFlight = true
-  const message = text.trim()
-  if (!message) { sendInFlight = false; throw new Error('Nothing to send') }
-  const session = activeSession
-  const device = activeSessionDevice ?? activeDevice
-  if (!device || !session) { sendInFlight = false; throw new Error('No active Capri session is attached') }
-  // Text sent while a harness prompt is open gets eaten by its option selector
-  // instead of becoming a chat turn, so surface the prompt instead.
-  if (!terminal && (pendingApproval || pendingInput)) {
-    status = pendingApproval ? 'APPROVAL NEEDED  ·  CHOOSE FIRST' : 'INPUT NEEDED  ·  CHOOSE FIRST'
-    screen = 'approval'
-    await redraw()
-    sendInFlight = false
-    return
-  }
-  // The runtime sends the body and Enter as separate PTY writes. Appending our
-  // own newline here makes the harness treat the whole thing as a paste.
-  let response: { accepted?: boolean; queued?: boolean; state?: string } | undefined
   try {
-    response = await postSessionInput(device, session.id, message) as typeof response
-  } catch (error) {
-    sendInFlight = false
-    if (!terminal) {
-      status = error instanceof Error ? error.message.toUpperCase() : 'INPUT BLOCKED  ·  CHOOSE FIRST'
+    const message = text.trim()
+    if (!message) throw new Error('Nothing to send')
+    const session = activeSession
+    const device = activeSessionDevice ?? activeDevice
+    if (!device || !session) throw new Error('No active Capri session is attached')
+    console.log('[Capri] sendInput', { device: device.name, sessionId: session.id, agent: session.agent, terminal, len: message.length })
+    // Text sent while a harness prompt is open gets eaten by its option selector
+    // instead of becoming a chat turn, so surface the prompt instead.
+    if (!terminal && (pendingApproval || pendingInput)) {
+      status = pendingApproval ? 'APPROVAL NEEDED  ·  CHOOSE FIRST' : 'INPUT NEEDED  ·  CHOOSE FIRST'
+      screen = 'approval'
       await redraw()
+      return
     }
-    throw error
-  }
-  if (!response?.accepted) {
-    sendInFlight = false
-    throw new Error('Input was not accepted')
-  }
-  if (!terminal && response.state === 'Choose an option first') {
-    status = 'INPUT NEEDED  ·  CHOOSE FIRST'
+    // The runtime sends the body and Enter as separate PTY writes. Appending our
+    // own newline here makes the harness treat the whole thing as a paste.
+    let response: { accepted?: boolean; queued?: boolean; state?: string } | undefined
+    try {
+      response = await postSessionInput(device, session.id, message) as typeof response
+    } catch (error) {
+      if (!terminal) {
+        status = error instanceof Error ? error.message.toUpperCase() : 'INPUT BLOCKED  ·  CHOOSE FIRST'
+        await redraw()
+      }
+      throw error
+    }
+    console.log('[Capri] sendInput response', response)
+    if (!response?.accepted) throw new Error('Input was not accepted')
+    if (!terminal && response.state === 'Choose an option first') {
+      status = 'INPUT NEEDED  ·  CHOOSE FIRST'
+      await redraw()
+      return
+    }
+    const queued = Boolean(response.queued)
+    if (terminal) {
+      terminalText += `\n$ ${message}\n`
+      terminalOffset = 0
+      screen = 'terminal'
+    } else {
+      chatHistory.push({
+        kind: 'in',
+        text: message,
+        timestamp: Date.now(),
+        replyCount: agentReplyCount(),
+      })
+      lastShownAgentLine = ''
+      chatOffset = 0
+      chatAutoFollowing = true
+      screen = 'chat'
+    }
+    promptText = ''
+    reviewOffset = 0
+    if (!terminal) {
+      // HTTP 200 only proves the PTY accepted the write. Do not claim it reached
+      // the saved session until the transcript contains the message.
+      pendingConfirmationText = message
+      pendingSentAt = Date.now()
+      pendingState = queued ? 'QUEUED' : 'ACCEPTED'
+      status = `${pendingState}  ·  ${session.title.slice(0, 20)}`
+      scheduleHistoryConfirmation()
+    }
     await redraw()
+  } finally {
     sendInFlight = false
-    return
   }
-  const queued = Boolean(response.queued)
-  if (terminal) {
-    terminalText += `\n$ ${message}\n`
-    terminalOffset = 0
-    screen = 'terminal'
-  } else {
-    chatHistory.push({
-      kind: 'in',
-      text: message,
-      timestamp: Date.now(),
-      replyCount: agentReplyCount(),
-    })
-    lastShownAgentLine = ''
-    chatOffset = 0
-    chatAutoFollowing = true
-    screen = 'chat'
-  }
-  promptText = ''
-  reviewOffset = 0
-  if (!terminal) {
-    // HTTP 200 only proves the PTY accepted the write. Do not claim it reached
-    // the saved session until the transcript contains the message.
-    pendingConfirmationText = message
-    pendingSentAt = Date.now()
-    pendingState = queued ? 'QUEUED' : 'ACCEPTED'
-    status = `${pendingState}  ·  ${session.title.slice(0, 20)}`
-    scheduleHistoryConfirmation()
-  }
-  await redraw()
-  sendInFlight = false
 }
 
 async function postSessionInput(device: Device, sessionID: string, text: string, choice = false): Promise<unknown> {
+  const url = `${device.baseUrl}/api/v1/sessions/${encodeURIComponent(sessionID)}/input`
+  console.log('[Capri] postSessionInput', { url, hasToken: Boolean(device.token), choice })
   return requestJson(device, `/api/v1/sessions/${encodeURIComponent(sessionID)}/input`, {
     method: 'POST',
     body: choice ? { text, choice: true } : { text },
@@ -2318,7 +2429,10 @@ function goBack(): void {
     return
   }
   if (audioBusy) return
-  if (screen === 'devices') return
+  if (screen === 'devices') {
+    void runtime?.exitApp().catch(() => {})
+    return
+  }
   if (screen === 'session-choice') {
     void refreshDevices()
   } else if (screen === 'new_agent' || screen === 'new_session' || screen === 'resume') {
@@ -2334,6 +2448,14 @@ function goBack(): void {
     errorMessage = ''
     if (screen === 'chat' || screen === 'terminal') startAgentScreenHistory()
     void redraw()
+  } else if (screen === 'stt-error') {
+    screen = sttErrorReturnScreen
+    sttError = ''
+    status = 'LIVE  ·  TAP TO TALK'
+    void redraw()
+  } else if (screen === 'briefing') {
+    screen = approvalReturnScreen
+    void redraw()
   } else if (screen === 'review') {
     screen = terminalInput ? 'terminal' : 'chat'
     reviewOffset = 0
@@ -2348,6 +2470,7 @@ function goBack(): void {
   } else if (screen === 'chat' || screen === 'terminal') {
     streamAbort?.abort()
     stopAgentScreenHistory()
+    sendInFlight = false
     const session = activeSession
     const device = activeSessionDevice
     if (session && device) {
@@ -2386,6 +2509,17 @@ function viewForScreen(): HudView | undefined {
       count: '',
       body: errorMessage || 'Unknown Capri error',
       hint: 'DOUBLE TAP TO RETURN',
+    }
+  }
+
+  if (screen === 'stt-error') {
+    return {
+      kind: 'box',
+      icon: 'warning',
+      title: 'TRANSCRIBE ERROR',
+      count: '',
+      body: `Something went wrong:\n${sttError}\n\nTap RETRY or 2× CANCEL`,
+      hint: 'TAP RETRY  ·  2× CANCEL',
     }
   }
 
@@ -2445,6 +2579,15 @@ function viewForScreen(): HudView | undefined {
         status,
         footer: { left: 'SWIPE SCROLL  ·  TAP SEND  ·  2× CANCEL' },
       },
+    }
+  }
+  if (screen === 'briefing') {
+    const rawText = agentTranscript || agentOutput.text()
+    const cleanText = sanitizeOutput(rawText)
+    const activity = extractActivity(cleanText)
+    return {
+      kind: 'briefing',
+      data: { activity, angle: briefingAngle, page: briefingPage },
     }
   }
   if (screen === 'new_agent' || screen === 'resume' || screen === 'runtimes' || screen === 'more') {
@@ -2558,7 +2701,9 @@ async function request(device: Device, path: string, init: ApiInit = {}): Promis
   const timeout = window.setTimeout(() => controller.abort(), init.timeoutMs ?? 12000)
   try {
     const { timeoutMs: _timeoutMs, body: _body, ...fetchInit } = init
-    return await fetch(device.baseUrl + path, { ...fetchInit, headers, body, signal: init.signal ?? controller.signal, cache: 'no-store' })
+    const url = device.baseUrl + path
+    console.log('[Capri] fetch', init.method ?? 'GET', url)
+    return await fetch(url, { ...fetchInit, headers, body, signal: init.signal ?? controller.signal, cache: 'no-store' })
   } finally {
     window.clearTimeout(timeout)
   }

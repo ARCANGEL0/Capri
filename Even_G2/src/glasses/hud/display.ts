@@ -9,7 +9,7 @@
 import type { CapriRuntime } from '../../even'
 import type { IconName } from './art'
 import { Pixels, loadHudFont, tileKey, tilePng } from './canvas'
-import { BOX_LAYOUT as FRAME_LAYOUT, DEVICES_LAYOUT, FULL_LAYOUT, LIVE_LAYOUT, LIST_LAYOUT, SPLASH_LAYOUT, SPLASH_MARK, type Layout } from './layouts'
+import { BOX_LAYOUT as FRAME_LAYOUT, BRIEFING_LAYOUT, DEVICES_LAYOUT, FULL_LAYOUT, LIVE_LAYOUT, LIST_LAYOUT, SPLASH_LAYOUT, SPLASH_MARK, type Layout } from './layouts'
 import {
   drawActions,
   drawApproval,
@@ -19,7 +19,9 @@ import {
   drawSplash,
   type TextSlot,
 } from './pages'
-import { approvalTexts, liveTexts } from '../../hud-text'
+import { approvalTexts, liveTexts, clockHHMM, briefingTexts } from '../../hud-text'
+import { drawConstellation } from './constellation'
+import type { SessionActivity } from '../../session-activity'
 
 export interface BoxView {
   kind: 'box'
@@ -38,6 +40,7 @@ export type HudView = (
   | { kind: 'live'; data: { title: string; page: { index: number; count: number }; lines: string[]; active: boolean; loading?: boolean; loadingFrame?: number; statusFrame?: number; status?: string; footer: { left: string; right?: string } } }
   | { kind: 'approval'; data: { title: string; page: { index: number; count: number }; prompt: string; options: Array<{ label: string }>; selected: number; footer: { left: string; right?: string } } }
   | BoxView
+  | { kind: 'briefing'; data: { activity: SessionActivity; angle?: number; page?: 'activity' | 'files' | 'commits' } }
   | { kind: 'splash'; progress: number; text: string }
 ) & { ack?: boolean }
 
@@ -46,6 +49,7 @@ function layoutFor(view: HudView): Layout {
   if (view.kind === 'devices') return DEVICES_LAYOUT
   if (view.kind === 'live' || view.kind === 'approval') return LIVE_LAYOUT
   if (view.kind === 'list') return LIST_LAYOUT
+  if (view.kind === 'briefing') return BRIEFING_LAYOUT
   if (view.kind === 'splash') return SPLASH_LAYOUT
   return FULL_LAYOUT
 }
@@ -60,6 +64,9 @@ function draw(view: HudView): Pixels {
     case 'box': drawBox(p, view.icon, view.title, view.rowIcons); break
     case 'splash':
       drawSplash(p, view.progress, SPLASH_MARK.x, SPLASH_MARK.y, SPLASH_MARK.width, view.text); break
+    case 'briefing':
+      console.log('capri hud: drawing constellation', view.data.activity.files.length, 'files', view.data.activity.tools.length, 'tools')
+      return drawConstellation(view.data.activity, 288, 144, view.data.angle ?? 0)
   }
   p.quantize()
   return p
@@ -77,6 +84,7 @@ function textsFor(view: HudView): Record<TextSlot, string> {
     selected: view.data.selected,
     status: view.data.footer.left,
   }, view.ack)
+  if (view.kind === 'briefing') return briefingTexts(view.data.activity, view.data.page ?? 'activity')
   if (view.kind === 'box') return { count: view.count || ' ', body: view.body || ' ', hint: view.hint || ' ' }
   if (view.kind === 'list') return { count: `${view.data.title}  ·  ${view.data.footer.left}`, body: `${view.ack ? '› ' : ''}${listBodyText(view.data)}`, hint: '↑↓ NAVIGATE  ·  TAP SELECT' }
   if (view.kind === 'splash') return { count: ' ', body: view.text || ' ', hint: ' ' }
@@ -118,7 +126,7 @@ function devicesTexts(data: Extract<HudView, { kind: 'devices' }>['data'], ack =
     return `${marker} ${row.name}  ·  ${row.ip || '—'}  ·  ${status}`
   }).join('\n')
   return {
-    count: `${data.title}  ·  ${data.footer.left}`,
+    count: `${clockHHMM()}  ·  ${data.footer.left}`,
     body: lines || '—',
     hint: `${ack ? '› ' : ''}↑↓ NAVIGATE  ·  TAP SELECT`,
   }

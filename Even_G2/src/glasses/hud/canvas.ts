@@ -14,6 +14,7 @@ export const SCREEN_H = 288
 export const BRIGHT = 15
 export const MID = 9
 export const DIM = 5
+export const DIMMER = 3
 
 const FONT_FAMILY = 'HudMono'
 let fontReady: Promise<void> | null = null

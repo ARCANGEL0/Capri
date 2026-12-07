@@ -20,7 +20,7 @@ export interface LineBox {
 }
 
 export interface Layout {
-  key: 'full' | 'live' | 'list' | 'box' | 'splash' | 'devices'
+  key: 'full' | 'live' | 'list' | 'box' | 'splash' | 'devices' | 'briefing'
   images: readonly Tile[]
   texts: Partial<Record<TextSlot, TextBox>>
   lines: readonly LineBox[]
@@ -89,4 +89,18 @@ export const DEVICES_LAYOUT: Layout = {
     hint: { id: 23, name: 'hint', x: 14, y: 232, width: 552, height: 34, color: 2 },
   },
   lines: [{ id: 24, name: 'rule', x: 4, y: 44, width: 568, height: 2, color: 9 }],
+}
+
+// Session briefing: constellation image on the left 2/3, breakdown text on the right 1/3.
+export const BRIEFING_LAYOUT: Layout = {
+  key: 'briefing',
+  images: [
+    { id: 30, name: 'constellation', x: 0, y: 48, width: 288, height: 144 },
+  ],
+  texts: {
+    count: { id: 31, name: 'brief-title', x: 8, y: 4, width: 560, height: 30, color: 4 },
+    body: { id: 32, name: 'brief-body', x: 296, y: 48, width: 272, height: 174, color: 4 },
+    hint: { id: 33, name: 'brief-hint', x: 8, y: 232, width: 560, height: 34, color: 2 },
+  },
+  lines: [{ id: 34, name: 'brief-rule', x: 8, y: 222, width: 560, height: 2, color: 9 }],
 }

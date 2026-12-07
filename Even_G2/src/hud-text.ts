@@ -66,10 +66,15 @@ export function approvalTexts(data: ApprovalTextData, ack = false): LiveTextSlot
   const status = fit((data.status || '').replace(/\s+/g, ' ').trim(), 34)
   const label = status.startsWith(data.title) ? status : `${data.title}  ·  ${status}`
   return {
-    count: label,
+    count: `${clockHHMM()}  ·  ${label}`,
     body: lines.join('\n'),
     hint: `${ack ? '› ' : ''}SWIPE SCROLL  ·  TAP SELECT  ·  2× RETURN`,
   }
+}
+
+export function clockHHMM(): string {
+  const now = new Date()
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
 }
 
 export function liveTexts(data: LiveTextData, ack = false): LiveTextSlots {
@@ -82,9 +87,42 @@ export function liveTexts(data: LiveTextData, ack = false): LiveTextSlots {
     ? `${frames[(data.loadingFrame ?? 0) % frames.length]}\nLOADING SESSION`
     : data.lines.join('\n')
   return {
-    count: `${data.title}  ·  ${shownStatus}`,
+    count: `${clockHHMM()}  ·  ${shownStatus}`,
     body,
     // Instant acknowledgement marker: a text write, not an image tile upload.
     hint: `${ack ? '› ' : ''}${data.footer.left}`,
+  }
+}
+
+export function briefingTexts(activity: import('./session-activity').SessionActivity, page = 'activity'): LiveTextSlots {
+  const lines: string[] = []
+  if (page === 'files') {
+    lines.push(`${activity.totalEdits} edits`)
+    for (const file of activity.files.slice(0, 5)) {
+      lines.push(`${file.path.split('/').at(-1) ?? file.path} ×${file.edits}`)
+    }
+  } else if (page === 'commits') {
+    lines.push(`${activity.totalCommits} commits`)
+    for (const commit of activity.commits.slice(0, 5)) {
+      lines.push(`${commit.hash} ${commit.message.slice(0, 20)}`)
+    }
+  } else {
+    lines.push(`${activity.totalEdits} edits · ${activity.totalCommits} commits`)
+    for (const file of activity.files.slice(0, 3)) {
+      lines.push(`${file.path.split('/').at(-1) ?? file.path} ×${file.edits}`)
+    }
+    if (activity.tools.length) {
+      for (const tool of activity.tools.slice(0, 2)) {
+        lines.push(`${tool.name} ×${tool.count}`)
+      }
+    }
+  }
+  const hint = page === 'activity' ? 'TAP FILES  ·  SWIPE  ·  2× RETURN'
+    : page === 'files' ? 'TAP COMMITS  ·  SWIPE  ·  2× RETURN'
+    : 'TAP ACTIVITY  ·  SWIPE  ·  2× RETURN'
+  return {
+    count: `${clockHHMM()}  ·  BRIEFING`,
+    body: lines.join('\n').slice(0, 2000) || 'No activity yet',
+    hint,
   }
 }
