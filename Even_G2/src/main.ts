@@ -708,6 +708,15 @@ async function boot(): Promise<void> {
     }
     if (screen === 'review') {
       const options = visibleRows()
+      // Swipes move selection between Send/Cancel; at the selection boundary
+      // the transcript scrolls instead.
+      const next = moveSelection(selectedRow, dir, options.length)
+      if (next !== selectedRow) {
+        selectedRow = next
+        reviewOffset = 0
+        void redraw(false)
+        return
+      }
       const step = swipePageDelta(1)
       reviewOffset = Math.max(0, Math.min(
         reviewOffset + (dir === 'up' ? step : -step),
